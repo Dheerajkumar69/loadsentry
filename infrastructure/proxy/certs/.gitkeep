@@ -1,0 +1,3 @@
+# Place TLS certificates here for HTTPS termination via docker-compose.tls.yml:
+#   - fullchain.pem
+#   - privkey.pem

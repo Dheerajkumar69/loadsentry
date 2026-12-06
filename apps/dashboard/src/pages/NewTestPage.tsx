@@ -1,0 +1,456 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { useQuery, useMutation } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
+import { listTargets } from '../api/targets.js';
+import { listProfiles } from '../api/profiles.js';
+import { previewRun, createRun, type RunPreviewResponse } from '../api/runs.js';
+import { Card, CardHeader, CardTitle, CardBody } from '../components/Card.js';
+import { Alert } from '../components/Alert.js';
+import { Spinner } from '../components/Spinner.js';
+import { EnvironmentBadge, StatusBadge } from '../components/Badge.js';
+
+export function NewTestPage(): React.ReactElement {
+  const navigate = useNavigate();
+  // Support pre-selecting target via query param ?targetId=...
+  const search = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const initialTargetId = search?.get('targetId') ?? '';
+
+  const [selectedTargetId, setSelectedTargetId] = useState(initialTargetId);
+  const [selectedProfileId, setSelectedProfileId] = useState('');
+  const [path, setPath] = useState('/');
+  const [ratePerSecond, setRatePerSecond] = useState<number>(1);
+  const [durationSeconds, setDurationSeconds] = useState<number>(30);
+  const [maxVUs, setMaxVUs] = useState<number>(2);
+  const [expectedStatus, setExpectedStatus] = useState<number>(200);
+  const [confirmProductionRisk, setConfirmProductionRisk] = useState(false);
+
+  const [preview, setPreview] = useState<RunPreviewResponse | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const targetsQuery = useQuery({
+    queryKey: ['targets'],
+    queryFn: listTargets,
+  });
+
+  const profilesQuery = useQuery({
+    queryKey: ['profiles'],
+    queryFn: listProfiles,
+  });
+
+  const targets = useMemo(() => targetsQuery.data ?? [], [targetsQuery.data]);
+  const profiles = useMemo(() => profilesQuery.data ?? [], [profilesQuery.data]);
+
+  // Auto-select first target and profile when loaded if not yet set
+  useEffect(() => {
+    if (!selectedTargetId && targets.length > 0) {
+      const devOrVerified = targets.find((t) => t.verificationStatus === 'verified' || t.environment === 'development');
+      setSelectedTargetId((devOrVerified ?? targets[0]!).id);
+    }
+  }, [targets, selectedTargetId]);
+
+  useEffect(() => {
+    if (!selectedProfileId && profiles.length > 0) {
+      setSelectedProfileId(profiles[0]!.id);
+    }
+  }, [profiles, selectedProfileId]);
+
+  // When profile selection changes, load default values
+  useEffect(() => {
+    if (!selectedProfileId) return;
+    const profile = profiles.find((p) => p.id === selectedProfileId) as any;
+    if (profile?.configuration) {
+      const cfg = profile.configuration as Record<string, any>;
+      if (cfg.ratePerSecond) setRatePerSecond(Number(cfg.ratePerSecond));
+      if (cfg.durationSeconds) setDurationSeconds(Number(cfg.durationSeconds));
+      if (cfg.maxVUs) setMaxVUs(Number(cfg.maxVUs));
+      if (cfg.expectedStatus) setExpectedStatus(Number(cfg.expectedStatus));
+    } else if (profile?.trafficLimits) {
+      const cfg = profile.trafficLimits as Record<string, any>;
+      if (cfg.maxRequestsPerSecond) setRatePerSecond(Number(cfg.maxRequestsPerSecond));
+      if (cfg.maxDurationSeconds) setDurationSeconds(Number(cfg.maxDurationSeconds));
+      if (cfg.maxVirtualUsers) setMaxVUs(Number(cfg.maxVirtualUsers));
+    }
+  }, [selectedProfileId, profiles]);
+
+  const selectedTarget = targets.find((t) => t.id === selectedTargetId);
+  const isProduction = selectedTarget?.environment === 'production' || selectedTarget?.environment === 'staging';
+
+  const previewMutation = useMutation({
+    mutationFn: () =>
+      previewRun({
+        targetId: selectedTargetId,
+        profileId: selectedProfileId,
+        path,
+        ratePerSecond,
+        durationSeconds,
+        maxVUs,
+        expectedStatus,
+        confirmProductionRisk,
+      }),
+    onSuccess: (data) => {
+      setPreview(data);
+      setPreviewError(null);
+    },
+    onError: (err: any) => {
+      setPreview(null);
+      setPreviewError(err.message || 'Failed to generate test preview');
+    },
+  });
+
+  const launchMutation = useMutation({
+    mutationFn: () =>
+      createRun({
+        targetId: selectedTargetId,
+        profileId: selectedProfileId,
+        path,
+        ratePerSecond,
+        durationSeconds,
+        maxVUs,
+        expectedStatus,
+        confirmProductionRisk,
+      }),
+    onSuccess: (run) => {
+      navigate({ to: '/runs/$id', params: { id: run.id } });
+    },
+    onError: (err: any) => {
+      setPreviewError(err.message || 'Failed to launch test run');
+    },
+  });
+
+  if (targetsQuery.isLoading || profilesQuery.isLoading) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', padding: '4rem' }}>
+        <Spinner size="lg" />
+      </div>
+    );
+  }
+
+  const handlePreview = (e: React.FormEvent) => {
+    e.preventDefault();
+    previewMutation.mutate();
+  };
+
+  const handleLaunch = () => {
+    launchMutation.mutate();
+  };
+
+  return (
+    <div style={{ maxWidth: '960px', margin: '0 auto', paddingBottom: '3rem' }}>
+      <div style={{ marginBottom: '1.5rem' }}>
+        <h1 style={{ margin: 0, fontSize: '1.75rem', fontWeight: 700 }}>Configure Load Test</h1>
+        <p style={{ margin: '0.25rem 0 0 0', color: 'var(--gray-600)' }}>
+          Design a bounded HTTP workload, preview deployment limits, and launch with safety controls.
+        </p>
+      </div>
+
+      {previewError && (
+        <Alert variant="danger" title="Safety Gate / Validation Error">
+          {previewError}
+        </Alert>
+      )}
+
+      <form onSubmit={handlePreview}>
+        {/* Step 1: Target Selection */}
+        <Card style={{ marginBottom: '1.5rem' }}>
+          <CardHeader>
+            <CardTitle>1. Select Target Website</CardTitle>
+          </CardHeader>
+          <CardBody>
+            {targets.length === 0 ? (
+              <p style={{ color: 'var(--gray-500)' }}>
+                No targets registered. Please register and verify a target first.
+              </p>
+            ) : (
+              <div className="grid grid-2" style={{ gap: '1rem', alignItems: 'center' }}>
+                <div>
+                  <label htmlFor="target-select" className="form-label">
+                    Target
+                  </label>
+                  <select
+                    id="target-select"
+                    className="form-input"
+                    value={selectedTargetId}
+                    onChange={(e) => {
+                      setSelectedTargetId(e.target.value);
+                      setPreview(null);
+                    }}
+                  >
+                    {targets.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.baseUrl}) — {t.environment.toUpperCase()}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedTarget && (
+                  <div style={{ padding: '0.75rem', background: 'var(--gray-50)', borderRadius: 'var(--radius)' }}>
+                    <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.25rem' }}>
+                      <EnvironmentBadge env={selectedTarget.environment} />
+                      <StatusBadge status={selectedTarget.verificationStatus} />
+                    </div>
+                    <div style={{ fontSize: '0.875rem', color: 'var(--gray-600)' }}>
+                      Origin: <code>{selectedTarget.baseUrl}</code>
+                    </div>
+                    {isProduction && selectedTarget.verificationStatus !== 'verified' && (
+                      <div style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '0.25rem' }}>
+                        ⚠️ Production target unverified — load test cannot be launched.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </CardBody>
+        </Card>
+
+        {/* Step 2: Workload Profile & Parameters */}
+        <Card style={{ marginBottom: '1.5rem' }}>
+          <CardHeader>
+            <CardTitle>2. Workload Configuration</CardTitle>
+          </CardHeader>
+          <CardBody>
+            <div style={{ marginBottom: '1rem' }}>
+              <label htmlFor="profile-select" className="form-label">
+                Test Profile
+              </label>
+              <select
+                id="profile-select"
+                className="form-input"
+                value={selectedProfileId}
+                onChange={(e) => {
+                  setSelectedProfileId(e.target.value);
+                  setPreview(null);
+                }}
+              >
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {p.description}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-3" style={{ gap: '1rem', marginBottom: '1rem' }}>
+              <div>
+                <label htmlFor="path-input" className="form-label">
+                  Target Path
+                </label>
+                <input
+                  id="path-input"
+                  type="text"
+                  className="form-input"
+                  value={path}
+                  onChange={(e) => {
+                    setPath(e.target.value);
+                    setPreview(null);
+                  }}
+                  placeholder="/fast"
+                  required
+                />
+                <span style={{ fontSize: '0.75rem', color: 'var(--gray-500)' }}>Single GET endpoint</span>
+              </div>
+
+              <div>
+                <label htmlFor="rps-input" className="form-label">
+                  Rate (Req / Sec)
+                </label>
+                <input
+                  id="rps-input"
+                  type="number"
+                  className="form-input"
+                  min="0.1"
+                  max="10"
+                  step="0.5"
+                  value={ratePerSecond}
+                  onChange={(e) => {
+                    setRatePerSecond(parseFloat(e.target.value) || 1);
+                    setPreview(null);
+                  }}
+                  required
+                />
+                <span style={{ fontSize: '0.75rem', color: 'var(--gray-500)' }}>Max 5 rps default</span>
+              </div>
+
+              <div>
+                <label htmlFor="duration-input" className="form-label">
+                  Duration (Seconds)
+                </label>
+                <input
+                  id="duration-input"
+                  type="number"
+                  className="form-input"
+                  min="5"
+                  max="180"
+                  value={durationSeconds}
+                  onChange={(e) => {
+                    setDurationSeconds(parseInt(e.target.value, 10) || 30);
+                    setPreview(null);
+                  }}
+                  required
+                />
+                <span style={{ fontSize: '0.75rem', color: 'var(--gray-500)' }}>Max 180s default</span>
+              </div>
+            </div>
+
+            <div className="grid grid-2" style={{ gap: '1rem' }}>
+              <div>
+                <label htmlFor="vus-input" className="form-label">
+                  Max Virtual Users (VUs)
+                </label>
+                <input
+                  id="vus-input"
+                  type="number"
+                  className="form-input"
+                  min="1"
+                  max="10"
+                  value={maxVUs}
+                  onChange={(e) => {
+                    setMaxVUs(parseInt(e.target.value, 10) || 2);
+                    setPreview(null);
+                  }}
+                  required
+                />
+                <span style={{ fontSize: '0.75rem', color: 'var(--gray-500)' }}>Worker thread ceiling</span>
+              </div>
+
+              <div>
+                <label htmlFor="status-input" className="form-label">
+                  Expected HTTP Status
+                </label>
+                <input
+                  id="status-input"
+                  type="number"
+                  className="form-input"
+                  value={expectedStatus}
+                  onChange={(e) => {
+                    setExpectedStatus(parseInt(e.target.value, 10) || 200);
+                    setPreview(null);
+                  }}
+                  required
+                />
+                <span style={{ fontSize: '0.75rem', color: 'var(--gray-500)' }}>Default 200 OK</span>
+              </div>
+            </div>
+
+            <div style={{ marginTop: '1.25rem', textAlign: 'right' }}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={previewMutation.isPending || !selectedTargetId}
+              >
+                {previewMutation.isPending ? <Spinner size="sm" /> : '🔍 Preview Workload & Safety Limits'}
+              </button>
+            </div>
+          </CardBody>
+        </Card>
+      </form>
+
+      {/* Step 3: Workload Preview & Enforced Limits */}
+      {preview && (
+        <Card style={{ border: '2px solid var(--primary)', marginBottom: '1.5rem' }}>
+          <CardHeader style={{ background: 'var(--gray-50)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+              <CardTitle>3. Workload Preview & Verification</CardTitle>
+              <span
+                className={`badge ${preview.canStart ? 'badge-success' : 'badge-danger'}`}
+                style={{ fontSize: '0.85rem' }}
+              >
+                {preview.canStart ? '✓ Approved for Execution' : '🚫 Launch Blocked'}
+              </span>
+            </div>
+          </CardHeader>
+          <CardBody>
+            {preview.warnings && preview.warnings.length > 0 && (
+              <div style={{ marginBottom: '1rem' }}>
+                {preview.warnings.map((w, idx) => (
+                  <Alert key={idx} variant="warning">
+                    {w}
+                  </Alert>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-3" style={{ gap: '1rem', marginBottom: '1.5rem' }}>
+              <div style={{ padding: '0.75rem', background: 'var(--gray-50)', borderRadius: 'var(--radius)' }}>
+                <div style={{ fontSize: '0.75rem', color: 'var(--gray-500)', textTransform: 'uppercase' }}>
+                  Target Destination
+                </div>
+                <div style={{ fontWeight: 600, wordBreak: 'break-all' }}>
+                  <code>
+                    {selectedTarget?.baseUrl}
+                    {path}
+                  </code>
+                </div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--gray-600)', marginTop: '0.2rem' }}>Method: GET</div>
+              </div>
+
+              <div style={{ padding: '0.75rem', background: 'var(--gray-50)', borderRadius: 'var(--radius)' }}>
+                <div style={{ fontSize: '0.75rem', color: 'var(--gray-500)', textTransform: 'uppercase' }}>
+                  Effective Workload
+                </div>
+                <div style={{ fontWeight: 600, fontSize: '1.1rem' }}>
+                  {preview.maxRequestsPerSecond} req/s × {preview.estimatedDurationSeconds}s
+                </div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--gray-600)', marginTop: '0.2rem' }}>
+                  Max VUs: {preview.maxVirtualUsers}
+                </div>
+              </div>
+
+              <div style={{ padding: '0.75rem', background: 'var(--gray-50)', borderRadius: 'var(--radius)' }}>
+                <div style={{ fontSize: '0.75rem', color: 'var(--gray-500)', textTransform: 'uppercase' }}>
+                  Request Budget
+                </div>
+                <div style={{ fontWeight: 600, fontSize: '1.1rem', color: 'var(--primary)' }}>
+                  {preview.maxTotalRequests} requests
+                </div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--gray-600)', marginTop: '0.2rem' }}>
+                  Bounded Ceiling Enforced
+                </div>
+              </div>
+            </div>
+
+            {isProduction && (
+              <div
+                style={{
+                  padding: '1rem',
+                  background: 'var(--warning-light)',
+                  border: '1px solid var(--warning)',
+                  borderRadius: 'var(--radius)',
+                  marginBottom: '1.5rem',
+                }}
+              >
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={confirmProductionRisk}
+                    onChange={(e) => setConfirmProductionRisk(e.target.checked)}
+                    style={{ width: '1.25rem', height: '1.25rem' }}
+                  />
+                  <span style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--gray-900)' }}>
+                    I acknowledge this is a PRODUCTION / STAGING target and confirm authorization to test.
+                  </span>
+                </label>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '1rem' }}>
+              <button
+                type="button"
+                className="btn btn-success btn-lg"
+                onClick={handleLaunch}
+                disabled={
+                  !preview.canStart ||
+                  launchMutation.isPending ||
+                  (isProduction && !confirmProductionRisk)
+                }
+              >
+                {launchMutation.isPending ? <Spinner size="sm" /> : '🚀 Launch Test Run'}
+              </button>
+            </div>
+          </CardBody>
+        </Card>
+      )}
+    </div>
+  );
+}

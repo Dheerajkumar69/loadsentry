@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  lint-typecheck-build:
+    name: Lint, Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm build
+
+  test:
+    name: Unit & Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: loadsentry
+          POSTGRES_PASSWORD: loadsentry_ci_password
+          POSTGRES_DB: loadsentry
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://loadsentry:loadsentry_ci_password@localhost:5432/loadsentry
+      SESSION_SECRET: ci-session-secret-must-be-at-least-32-chars-long!
+      WORKER_SECRET: ci-worker-secret-must-be-at-least-32-chars-long!
+      JOB_MANIFEST_SECRET: ci-job-manifest-secret-at-least-32-chars!
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm db:migrate
+      - run: pnpm test
+
+  docker-e2e:
+    name: Docker Build & E2E Verification
+    runs-on: ubuntu-latest
+    needs: [lint-typecheck-build, test]
+    env:
+      POSTGRES_USER: loadsentry
+      POSTGRES_DB: loadsentry
+      POSTGRES_PASSWORD: ci_e2e_postgres_password
+      SESSION_SECRET: ci-e2e-session-secret-at-least-32-chars-long!
+      WORKER_SECRET: ci-e2e-worker-secret-at-least-32-chars-long!
+      JOB_MANIFEST_SECRET: ci-e2e-job-manifest-secret-at-least-32-chars!
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build Docker images
+        run: |
+          docker build -f infrastructure/docker/api.Dockerfile -t loadsentry-api .
+          docker build -f infrastructure/docker/worker.Dockerfile -t loadsentry-worker .
+          docker build -f infrastructure/docker/egress.Dockerfile -t loadsentry-egress .
+          docker build -f infrastructure/docker/dashboard.Dockerfile -t loadsentry-dashboard .
+      - name: Start Compose stack (dev fixture)
+        run: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+      - name: Wait for API health
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+      - name: Run E2E verification
+        run: pnpm verify:e2e
+      - name: Run network isolation verification
+        run: pnpm verify:network
+      - name: Tear down Compose stack
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.dev.yml down -v

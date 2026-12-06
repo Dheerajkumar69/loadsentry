@@ -1,0 +1,119 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: loadsentry-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-loadsentry}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-loadsentry}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-loadsentry} -d ${POSTGRES_DB:-loadsentry}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal-net
+
+  egress:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/egress.Dockerfile
+    container_name: loadsentry-egress
+    restart: unless-stopped
+    environment:
+      EGRESS_PORT: 8080
+      EGRESS_HOST: "0.0.0.0"
+      ALLOW_PRIVATE_TARGETS: "false"
+      APPROVED_PORTS: "80,443"
+      API_BASE_URL: "http://api:3000"
+      WORKER_SECRET: ${WORKER_SECRET:?WORKER_SECRET must be set}
+    networks:
+      - internal-net
+      - egress-net
+
+  api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/api.Dockerfile
+    container_name: loadsentry-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: "0.0.0.0"
+      TRUST_PROXY: "true"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-loadsentry}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-loadsentry}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
+      WORKER_SECRET: ${WORKER_SECRET:?WORKER_SECRET must be set}
+      JOB_MANIFEST_SECRET: ${JOB_MANIFEST_SECRET:?JOB_MANIFEST_SECRET must be set}
+      ALLOW_PRIVATE_TARGETS: "false"
+      DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:-http://localhost}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      METRICS_RETENTION_DAYS: ${METRICS_RETENTION_DAYS:-30}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
+      MAX_VIRTUAL_USERS: 10
+      MAX_REQUESTS_PER_SECOND: 5
+      MAX_DURATION_SECONDS: 180
+      MAX_TOTAL_REQUESTS: 1000
+      MAX_CONCURRENT_TESTS: 1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      egress:
+        condition: service_started
+    ports:
+      - "3000:3000"
+    networks:
+      - internal-net
+
+  worker:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/worker.Dockerfile
+    container_name: loadsentry-worker
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-loadsentry}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-loadsentry}
+      JOB_MANIFEST_SECRET: ${JOB_MANIFEST_SECRET:?JOB_MANIFEST_SECRET must be set}
+      EGRESS_PROXY_URL: http://egress:8080
+      WORKER_ID: worker-1
+      POLL_INTERVAL_MS: 1000
+      MAX_RATE_RPS: 5
+      MAX_VIRTUAL_USERS: 10
+      MAX_DURATION_SECONDS: 180
+      MAX_TOTAL_REQUESTS: 1000
+      ARTIFACTS_DIR: /tmp/loadsentry-artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+      egress:
+        condition: service_started
+    networks:
+      - internal-net
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/dashboard.Dockerfile
+    container_name: loadsentry-dashboard
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - api
+    networks:
+      - internal-net
+
+volumes:
+  pgdata:
+
+networks:
+  internal-net:
+    internal: true
+  egress-net:

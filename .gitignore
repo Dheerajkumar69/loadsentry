@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.env
+*.local
+coverage/
+.turbo/
+*.log
+drizzle/
+
+# Compiled artifacts from dashboard/src — these belong in dist/, not src/
+apps/dashboard/src/**/*.js
+apps/dashboard/src/**/*.d.ts
+apps/dashboard/src/**/*.js.map
+apps/dashboard/src/**/*.d.ts.map
+
+# TLS certificates and private keys
+infrastructure/proxy/certs/*.pem
+infrastructure/proxy/certs/*.key
+infrastructure/proxy/certs/*.crt

@@ -1,0 +1,35 @@
+services:
+  fixture:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/fixture.Dockerfile
+    container_name: loadsentry-fixture
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    networks:
+      - internal-net
+      - egress-net
+
+  egress:
+    environment:
+      ALLOW_PRIVATE_TARGETS: "true"
+      APPROVED_PORTS: "80,443,4000"
+    ports:
+      - "8080:8080"
+
+  api:
+    environment:
+      ALLOW_PRIVATE_TARGETS: "true"
+      NODE_ENV: development
+      DASHBOARD_ORIGIN: "http://localhost:5173"
+    ports:
+      - "3000:3000"
+
+  worker:
+    environment:
+      NODE_ENV: development
+
+  postgres:
+    ports:
+      - "5432:5432"
