@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { HttpMethodSchema, HttpHeadersSchema, HttpBodySchema, EndpointSchema } from './profiles.js';
 
 export const RunStateSchema = z.enum([
   'draft',
@@ -19,6 +20,10 @@ export const CreateRunBodySchema = z.object({
   profileId: z.string(),
   targetId: z.string(),
   confirmProductionRisk: z.boolean().optional(),
+  method: HttpMethodSchema.optional(),
+  headers: HttpHeadersSchema.optional(),
+  body: HttpBodySchema.optional(),
+  endpoints: z.array(EndpointSchema).min(1).max(20).optional(),
 });
 
 export const RunSchema = z.object({

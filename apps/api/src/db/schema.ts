@@ -43,6 +43,8 @@ export const targets = pgTable(
     verifiedAt: timestamp('verified_at', { withTimezone: true }),
     verificationExpiresAt: timestamp('verification_expires_at', { withTimezone: true }),
     authorizedPaths: jsonb('authorized_paths').notNull().default(['/']),
+    encryptedCredentials: text('encrypted_credentials'),
+    credentialsType: varchar('credentials_type', { length: 50 }),
     notes: text('notes'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
@@ -130,6 +132,8 @@ export const testRuns = pgTable(
     configSnapshot: jsonb('config_snapshot'),
     effectiveLimits: jsonb('effective_limits'),
     manifestSignature: text('manifest_signature'),
+    encryptedCredentials: text('encrypted_credentials'),
+    scheduleId: uuid('schedule_id'),
     initiatedBy: uuid('initiated_by').references(() => users.id),
     environment: varchar('environment', { length: 50 }).default('production'),
     createdAt: timestamp('created_at', { withTimezone: true })
@@ -345,3 +349,83 @@ export type NewSystemSetting = typeof systemSettings.$inferInsert;
 
 export type Worker = typeof workers.$inferSelect;
 export type NewWorker = typeof workers.$inferInsert;
+
+// Test schedules table (Phase 4.4)
+export const testSchedules = pgTable(
+  'test_schedules',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: varchar('name', { length: 255 }).notNull(),
+    targetId: uuid('target_id')
+      .notNull()
+      .references(() => targets.id),
+    profileId: uuid('profile_id')
+      .notNull()
+      .references(() => testProfiles.id),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id),
+    cronExpression: varchar('cron_expression', { length: 100 }).notNull(),
+    config: jsonb('config').notNull().default({}),
+    enabled: boolean('enabled').notNull().default(true),
+    nextRunAt: timestamp('next_run_at', { withTimezone: true }),
+    lastRunId: uuid('last_run_id').references(() => testRuns.id),
+    previousRunId: uuid('previous_run_id').references(() => testRuns.id),
+    lastTriggeredAt: timestamp('last_triggered_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('test_schedules_enabled_next_run_idx').on(table.enabled, table.nextRunAt),
+  ]
+);
+
+// Webhooks table (Phase 4.5)
+export const webhooks = pgTable('webhooks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: varchar('name', { length: 255 }).notNull(),
+  provider: varchar('provider', { length: 50 }).notNull().default('json'),
+  url: text('url').notNull(),
+  encryptedSecret: text('encrypted_secret'),
+  events: jsonb('events').notNull().default(['run.completed', 'run.failed', 'run.aborted']),
+  enabled: boolean('enabled').notNull().default(true),
+  createdBy: uuid('created_by')
+    .notNull()
+    .references(() => users.id),
+  lastDeliveredAt: timestamp('last_delivered_at', { withTimezone: true }),
+  lastStatusCode: integer('last_status_code'),
+  lastError: text('last_error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// API Keys table (Phase 4.5)
+export const apiKeys = pgTable(
+  'api_keys',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: varchar('name', { length: 255 }).notNull(),
+    keyPrefix: varchar('key_prefix', { length: 20 }).notNull(),
+    keyHash: text('key_hash').notNull().unique(),
+    scopes: jsonb('scopes').notNull().default(['runs:read', 'runs:write']),
+    role: varchar('role', { length: 50 }).notNull().default('operator'),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('api_keys_key_hash_idx').on(table.keyHash)]
+);
+
+export type TestSchedule = typeof testSchedules.$inferSelect;
+export type NewTestSchedule = typeof testSchedules.$inferInsert;
+
+export type Webhook = typeof webhooks.$inferSelect;
+export type NewWebhook = typeof webhooks.$inferInsert;
+
+export type ApiKey = typeof apiKeys.$inferSelect;
+export type NewApiKey = typeof apiKeys.$inferInsert;

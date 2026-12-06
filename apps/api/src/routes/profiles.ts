@@ -67,6 +67,19 @@ function parseDurationSeconds(val: unknown): number {
 export async function profileRoutes(fastify: FastifyInstance): Promise<void> {
   // Enforce authentication on all profile routes
   fastify.addHook('preHandler', requireAuth);
+  fastify.addHook('preHandler', async (request, reply) => {
+    const isReadOnlyValidate = request.method === 'POST' && request.url.endsWith('/validate');
+    if (
+      request.method !== 'GET' &&
+      !isReadOnlyValidate &&
+      request.user &&
+      !['admin', 'operator'].includes(request.user.role)
+    ) {
+      return reply.status(403).send({
+        error: { code: 'FORBIDDEN', message: 'Viewer role is read-only' },
+      });
+    }
+  });
 
   /**
    * GET /api/v1/profiles

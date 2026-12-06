@@ -291,6 +291,7 @@ describe('Manifest Verification & Lease Sweeper', () => {
       MAX_VIRTUAL_USERS: 10,
       MAX_DURATION_SECONDS: 180,
       MAX_TOTAL_REQUESTS: 1000,
+      MAX_CONCURRENT_TESTS: 1,
       HEARTBEAT_INTERVAL_MS: 5000,
       LEASE_DURATION_MS: 60000,
       GRACEFUL_STOP_TIMEOUT_MS: 5000,

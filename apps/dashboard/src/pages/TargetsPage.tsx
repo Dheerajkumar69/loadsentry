@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { listTargets, createTarget, deleteTarget } from '../api/targets.js';
+import { listTargets, createTarget, deleteTarget, type TargetCredentialsInput } from '../api/targets.js';
 import { Card, CardHeader, CardTitle, CardBody } from '../components/Card.js';
 import { StatusBadge, EnvironmentBadge } from '../components/Badge.js';
 import { Modal } from '../components/Modal.js';
@@ -20,6 +20,11 @@ export function TargetsPage(): React.ReactElement {
   const [environment, setEnvironment] = useState<Environment>('development');
   const [notes, setNotes] = useState('');
   const [authorizedPathsInput, setAuthorizedPathsInput] = useState('/');
+  const [authType, setAuthType] = useState<'none' | 'bearer' | 'api_key' | 'basic' | 'cookie' | 'custom_header'>('none');
+  const [authToken, setAuthToken] = useState('');
+  const [authHeaderName, setAuthHeaderName] = useState('X-API-Key');
+  const [authUsername, setAuthUsername] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteCandidate, setDeleteCandidate] = useState<{ id: string; name: string } | null>(null);
 
@@ -80,12 +85,26 @@ export function TargetsPage(): React.ReactElement {
       .filter((p) => p.length > 0)
       .map((p) => (p.startsWith('/') ? p : `/${p}`));
 
+    let credentials: TargetCredentialsInput | undefined;
+    if (authType === 'bearer' && authToken.trim()) {
+      credentials = { type: 'bearer', token: authToken.trim() };
+    } else if (authType === 'api_key' && authToken.trim()) {
+      credentials = { type: 'api_key', headerName: authHeaderName.trim() || 'X-API-Key', apiKey: authToken.trim() };
+    } else if (authType === 'basic' && authUsername.trim()) {
+      credentials = { type: 'basic', username: authUsername.trim(), password: authPassword };
+    } else if (authType === 'cookie' && authToken.trim()) {
+      credentials = { type: 'cookie', cookie: authToken.trim() };
+    } else if (authType === 'custom_header' && authHeaderName.trim() && authToken.trim()) {
+      credentials = { type: 'custom_header', headerName: authHeaderName.trim(), headerValue: authToken.trim() };
+    }
+
     createMutation.mutate({
       name: name.trim(),
       baseUrl: trimmedUrl,
       environment,
       notes: notes.trim() || undefined,
       authorizedPaths: paths.length > 0 ? paths : ['/'],
+      ...(credentials ? { credentials } : {}),
     });
   };
 
@@ -339,6 +358,81 @@ export function TargetsPage(): React.ReactElement {
             <div className="form-hint">
               Restricts load generator execution strictly to approved URI prefixes.
             </div>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label" htmlFor="authType">
+              Authentication Preset (Optional, AES-256-GCM encrypted)
+            </label>
+            <select
+              id="authType"
+              className="form-select"
+              value={authType}
+              onChange={(e) => setAuthType(e.target.value as typeof authType)}
+            >
+              <option value="none">None (Public / Unauthenticated)</option>
+              <option value="bearer">Bearer Token</option>
+              <option value="api_key">API Key Header</option>
+              <option value="basic">Basic Auth</option>
+              <option value="cookie">Cookie Header</option>
+              <option value="custom_header">Custom Header</option>
+            </select>
+            {authType === 'bearer' && (
+              <input
+                type="password"
+                className="form-input"
+                style={{ marginTop: '0.5rem' }}
+                placeholder="Bearer token"
+                value={authToken}
+                onChange={(e) => setAuthToken(e.target.value)}
+              />
+            )}
+            {(authType === 'api_key' || authType === 'custom_header') && (
+              <div className="grid grid-2" style={{ gap: '0.5rem', marginTop: '0.5rem' }}>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Header name (e.g. X-API-Key)"
+                  value={authHeaderName}
+                  onChange={(e) => setAuthHeaderName(e.target.value)}
+                />
+                <input
+                  type="password"
+                  className="form-input"
+                  placeholder="Header value / API key"
+                  value={authToken}
+                  onChange={(e) => setAuthToken(e.target.value)}
+                />
+              </div>
+            )}
+            {authType === 'basic' && (
+              <div className="grid grid-2" style={{ gap: '0.5rem', marginTop: '0.5rem' }}>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Username"
+                  value={authUsername}
+                  onChange={(e) => setAuthUsername(e.target.value)}
+                />
+                <input
+                  type="password"
+                  className="form-input"
+                  placeholder="Password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                />
+              </div>
+            )}
+            {authType === 'cookie' && (
+              <input
+                type="password"
+                className="form-input"
+                style={{ marginTop: '0.5rem' }}
+                placeholder="Cookie string (e.g. session=abc123)"
+                value={authToken}
+                onChange={(e) => setAuthToken(e.target.value)}
+              />
+            )}
           </div>
 
           <div className="form-group" style={{ marginBottom: 0 }}>

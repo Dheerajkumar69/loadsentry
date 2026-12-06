@@ -13,6 +13,7 @@ import {
   unregisterWorker,
 } from './job-claimer.js';
 import { executeRun } from './run-executor.js';
+import { startWorkerMetricsServer } from './metrics-server.js';
 
 function sleep(ms: number, shouldAbort: () => boolean): Promise<void> {
   return new Promise((resolve) => {
@@ -81,7 +82,12 @@ async function main(): Promise<void> {
     logger.error({ err }, 'Error reconciling interrupted runs on startup');
   }
 
-  // 6. Graceful shutdown coordination
+  // 6. Optional Prometheus metrics server
+  const stopMetricsServer = config.METRICS_PORT
+    ? startWorkerMetricsServer(pool, config.METRICS_PORT, config.WORKER_ID, logger)
+    : null;
+
+  // 7. Graceful shutdown coordination
   let isShuttingDown = false;
   let isProcessingRun = false;
 
@@ -100,6 +106,9 @@ async function main(): Promise<void> {
     }
 
     try {
+      if (stopMetricsServer) {
+        await stopMetricsServer();
+      }
       await unregisterWorker(pool, config.WORKER_ID, logger);
       await closeDb();
       logger.info('Worker shutdown completed cleanly');
@@ -129,7 +138,8 @@ async function main(): Promise<void> {
         pool,
         config.WORKER_ID,
         config.LEASE_DURATION_MS,
-        logger
+        logger,
+        config.MAX_CONCURRENT_TESTS
       );
 
       if (claimedRun) {

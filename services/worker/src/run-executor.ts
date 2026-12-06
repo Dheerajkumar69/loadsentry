@@ -1,7 +1,11 @@
 import { rm } from 'fs/promises';
 import type pg from 'pg';
 import type { Logger } from 'pino';
-import { verifyRunManifest } from '@loadsentry/safety-policy';
+import {
+  verifyRunManifest,
+  decryptCredentials,
+  credentialsToHeaders,
+} from '@loadsentry/safety-policy';
 import type { WorkerConfig } from './config.js';
 import type { ClaimedRun } from './job-claimer.js';
 import {
@@ -96,9 +100,46 @@ function normalizeRunConfig(
       ? Math.min(Math.floor(rawMaxIterations), workerConfig.MAX_TOTAL_REQUESTS)
       : workerConfig.MAX_TOTAL_REQUESTS;
 
+  const method = (typeof snapshot['method'] === 'string' ? snapshot['method'].toUpperCase() : 'GET') as
+    | 'GET'
+    | 'POST'
+    | 'PUT'
+    | 'PATCH'
+    | 'DELETE'
+    | 'HEAD';
+  const headers =
+    snapshot['headers'] && typeof snapshot['headers'] === 'object' && !Array.isArray(snapshot['headers'])
+      ? (snapshot['headers'] as Record<string, string>)
+      : undefined;
+  const body = typeof snapshot['body'] === 'string' ? snapshot['body'] : undefined;
+  const endpoints = Array.isArray(snapshot['endpoints'])
+    ? (snapshot['endpoints'] as Array<Record<string, unknown>>).map((ep) => ({
+        path: String(ep['path'] ?? '/'),
+        method: (typeof ep['method'] === 'string' ? ep['method'].toUpperCase() : 'GET') as
+          | 'GET'
+          | 'POST'
+          | 'PUT'
+          | 'PATCH'
+          | 'DELETE'
+          | 'HEAD',
+        weight: Number(ep['weight'] ?? 1),
+        expectedStatus: Array.isArray(ep['expectedStatus'])
+          ? (ep['expectedStatus'] as number[])
+          : undefined,
+        headers:
+          ep['headers'] && typeof ep['headers'] === 'object'
+            ? (ep['headers'] as Record<string, string>)
+            : undefined,
+        body: typeof ep['body'] === 'string' ? ep['body'] : undefined,
+      }))
+    : undefined;
+
   const candidate = {
     targetUrl,
-    method: 'GET' as const,
+    method,
+    ...(headers ? { headers } : {}),
+    ...(body !== undefined ? { body } : {}),
+    ...(endpoints && endpoints.length > 0 ? { endpoints } : {}),
     profileType,
     ratePerSecond,
     durationSeconds,
@@ -305,6 +346,33 @@ export async function executeRun(
     return failRunBeforeExecution(pool, run.id, workerConfig.WORKER_ID, limitError);
   }
 
+  // Decrypt target/run credentials if present (never log plaintext secrets)
+  let authHeaders: Record<string, string> | undefined;
+  if (run.encryptedCredentials) {
+    if (!workerConfig.CREDENTIALS_ENCRYPTION_KEY) {
+      return failRunBeforeExecution(
+        pool,
+        run.id,
+        workerConfig.WORKER_ID,
+        'CREDENTIALS_ENCRYPTION_KEY is not configured on worker to decrypt run credentials'
+      );
+    }
+    try {
+      const creds = decryptCredentials(
+        run.encryptedCredentials,
+        workerConfig.CREDENTIALS_ENCRYPTION_KEY
+      );
+      authHeaders = credentialsToHeaders(creds);
+    } catch {
+      return failRunBeforeExecution(
+        pool,
+        run.id,
+        workerConfig.WORKER_ID,
+        'Failed to decrypt run authentication credentials'
+      );
+    }
+  }
+
   // 2. Transition state to 'running'
   const client = await pool.connect();
   try {
@@ -357,6 +425,11 @@ export async function executeRun(
     k6BinaryPath: workerConfig.K6_BINARY_PATH,
     artifactsDir: workerConfig.ARTIFACTS_DIR,
     targetUrl: effectiveConfig.targetUrl,
+    method: effectiveConfig.method,
+    headers: effectiveConfig.headers,
+    authHeaders,
+    body: effectiveConfig.body,
+    endpoints: effectiveConfig.endpoints,
     expectedStatus: effectiveConfig.expectedStatus,
     requestTimeoutMs: effectiveConfig.requestTimeoutMs ?? 30000,
     maxIterations,

@@ -7,6 +7,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Config } from './config.js';
 import { healthRoutes } from './routes/health.js';
@@ -17,9 +18,16 @@ import { runRoutes } from './routes/runs.js';
 import { workerRoutes } from './routes/workers.js';
 import { auditRoutes } from './routes/audit.js';
 import { settingsRoutes } from './routes/settings.js';
+import { scheduleRoutes } from './routes/schedules.js';
+import { webhookRoutes } from './routes/webhooks.js';
+import { apiKeyRoutes } from './routes/api-keys.js';
+import { userRoutes } from './routes/users.js';
+import { metricsRoutes } from './routes/metrics.js';
 import { connectDatabase } from './db/connection.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { startRetentionScheduler } from './lib/retention.js';
+import { startRunScheduler } from './lib/scheduler.js';
+import { startWebhookPoller } from './lib/webhook-dispatcher.js';
 
 const __appDir = dirname(fileURLToPath(import.meta.url));
 
@@ -31,7 +39,10 @@ async function runMigrationsOnStartup(
   try {
     logger.info('Running database migrations...');
     const db = drizzle(pool);
-    await migrate(db, { migrationsFolder: join(__appDir, '../../drizzle') });
+    const drizzleDir = existsSync(join(__appDir, '../drizzle/meta/_journal.json'))
+      ? join(__appDir, '../drizzle')
+      : join(__appDir, '../../drizzle');
+    await migrate(db, { migrationsFolder: drizzleDir });
     logger.info('Database migrations complete.');
   } catch (err) {
     logger.error('Database migration failed', err);
@@ -109,12 +120,21 @@ export async function createApp(fastify: FastifyInstance, config: Config): Promi
   await fastify.register(workerRoutes, { prefix: '/api/v1/workers' });
   await fastify.register(auditRoutes, { prefix: '/api/v1/audit-events' });
   await fastify.register(settingsRoutes, { prefix: '/api/v1/settings' });
+  await fastify.register(scheduleRoutes, { prefix: '/api/v1/schedules' });
+  await fastify.register(webhookRoutes, { prefix: '/api/v1/webhooks' });
+  await fastify.register(apiKeyRoutes, { prefix: '/api/v1/api-keys' });
+  await fastify.register(userRoutes, { prefix: '/api/v1/users' });
+  await fastify.register(metricsRoutes);
 
-  // Scheduled database retention pruning (skip in test mode)
+  // Scheduled database retention pruning, run scheduler, and webhook poller (skip in test mode)
   if (config.NODE_ENV !== 'test') {
     const stopRetention = startRetentionScheduler(db, config, fastify.log);
+    const stopScheduler = startRunScheduler(db, config, fastify.log);
+    const stopWebhookPoller = startWebhookPoller(db, config);
     fastify.addHook('onClose', async () => {
       stopRetention();
+      stopScheduler();
+      stopWebhookPoller();
     });
   }
 }

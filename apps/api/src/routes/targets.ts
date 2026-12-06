@@ -6,7 +6,12 @@ import * as schema from '../db/schema.js';
 import { requireAuth } from '../middleware/auth.js';
 import { validateAndNormalizeTargetUrl, isPrivateAddress } from '../lib/url-validator.js';
 import { checkDnsTxtChallenge, generateVerificationToken, getRecordName } from '../lib/dns-verifier.js';
-import { isBlockedAddress } from '@loadsentry/safety-policy';
+import {
+  isBlockedAddress,
+  TargetCredentialsSchema,
+  encryptCredentials,
+  type TargetCredentials,
+} from '@loadsentry/safety-policy';
 
 interface ListTargetsQuery {
   page?: number;
@@ -22,12 +27,14 @@ interface CreateTargetBody {
   environment: 'development' | 'staging' | 'production';
   notes?: string;
   authorizedPaths?: string[];
+  credentials?: TargetCredentials | null;
 }
 
 interface UpdateTargetBody {
   name?: string;
   notes?: string;
   authorizedPaths?: string[];
+  credentials?: TargetCredentials | null;
 }
 
 interface CreateVerificationBody {
@@ -131,6 +138,13 @@ export async function approvedHostRoutes(fastify: FastifyInstance): Promise<void
 export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
   // Enforce authentication on all target routes
   fastify.addHook('preHandler', requireAuth);
+  fastify.addHook('preHandler', async (request, reply) => {
+    if (request.method !== 'GET' && request.user && !['admin', 'operator'].includes(request.user.role)) {
+      return reply.status(403).send({
+        error: { code: 'FORBIDDEN', message: 'Viewer role is read-only' },
+      });
+    }
+  });
 
   /**
    * GET /api/v1/targets
@@ -265,6 +279,8 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
             ? target.verificationExpiresAt.toISOString()
             : null,
           authorizedPaths: normalizeAuthorizedPaths(target.authorizedPaths),
+          hasCredentials: Boolean(target.encryptedCredentials),
+          credentialsType: target.credentialsType ?? null,
           notes: target.notes,
           createdAt: target.createdAt.toISOString(),
           updatedAt: target.updatedAt.toISOString(),
@@ -308,6 +324,7 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
             environment: { type: 'string', enum: ['development', 'staging', 'production'] },
             notes: { type: 'string', maxLength: 2000 },
             authorizedPaths: { type: 'array', items: { type: 'string' } },
+            credentials: { type: ['object', 'null'] },
           },
         },
         response: {
@@ -329,6 +346,8 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
                   verifiedAt: { type: ['string', 'null'] },
                   verificationExpiresAt: { type: ['string', 'null'] },
                   authorizedPaths: { type: 'array', items: { type: 'string' } },
+                  hasCredentials: { type: 'boolean' },
+                  credentialsType: { type: ['string', 'null'] },
                   notes: { type: ['string', 'null'] },
                   createdAt: { type: 'string' },
                   updatedAt: { type: 'string' },
@@ -434,6 +453,34 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
         });
       }
 
+      // Validate and encrypt target credentials if provided
+      let encryptedCredentials: string | null = null;
+      let credentialsType: string | null = null;
+      if (request.body.credentials !== undefined && request.body.credentials !== null) {
+        const encKey = fastify.config.CREDENTIALS_ENCRYPTION_KEY;
+        if (!encKey) {
+          return reply.status(400).send({
+            error: {
+              code: 'CREDENTIALS_KEY_NOT_CONFIGURED',
+              message: 'CREDENTIALS_ENCRYPTION_KEY must be configured on the server to store target credentials',
+              requestId: request.id,
+            },
+          });
+        }
+        const credParse = TargetCredentialsSchema.safeParse(request.body.credentials);
+        if (!credParse.success) {
+          return reply.status(400).send({
+            error: {
+              code: 'INVALID_CREDENTIALS',
+              message: credParse.error.issues[0]?.message ?? 'Invalid target credentials payload',
+              requestId: request.id,
+            },
+          });
+        }
+        encryptedCredentials = encryptCredentials(credParse.data, encKey);
+        credentialsType = credParse.data.type;
+      }
+
       // 4. Insert into targets table with verification_status='unverified'
       const [createdTarget] = await fastify.db
         .insert(schema.targets)
@@ -447,6 +494,8 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
           environment,
           verificationStatus: 'unverified',
           authorizedPaths: normalizeAuthorizedPaths(request.body.authorizedPaths),
+          encryptedCredentials,
+          credentialsType,
           notes: notes ? notes.trim() : null,
         })
         .returning();
@@ -478,6 +527,8 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
             ? createdTarget.verificationExpiresAt.toISOString()
             : null,
           authorizedPaths: normalizeAuthorizedPaths(createdTarget.authorizedPaths),
+          hasCredentials: Boolean(createdTarget.encryptedCredentials),
+          credentialsType: createdTarget.credentialsType ?? null,
           notes: createdTarget.notes,
           createdAt: createdTarget.createdAt.toISOString(),
           updatedAt: createdTarget.updatedAt.toISOString(),
@@ -520,6 +571,8 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
                   verifiedAt: { type: ['string', 'null'] },
                   verificationExpiresAt: { type: ['string', 'null'] },
                   authorizedPaths: { type: 'array', items: { type: 'string' } },
+                  hasCredentials: { type: 'boolean' },
+                  credentialsType: { type: ['string', 'null'] },
                   notes: { type: ['string', 'null'] },
                   createdAt: { type: 'string' },
                   updatedAt: { type: 'string' },
@@ -616,6 +669,8 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
             ? target.verificationExpiresAt.toISOString()
             : null,
           authorizedPaths: normalizeAuthorizedPaths(target.authorizedPaths),
+          hasCredentials: Boolean(target.encryptedCredentials),
+          credentialsType: target.credentialsType ?? null,
           notes: target.notes,
           createdAt: target.createdAt.toISOString(),
           updatedAt: target.updatedAt.toISOString(),
@@ -676,6 +731,7 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
             name: { type: 'string', minLength: 1, maxLength: 255 },
             notes: { type: 'string', maxLength: 2000 },
             authorizedPaths: { type: 'array', items: { type: 'string' } },
+            credentials: { type: ['object', 'null'] },
           },
           additionalProperties: false,
         },
@@ -690,6 +746,8 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
                   name: { type: 'string' },
                   notes: { type: ['string', 'null'] },
                   authorizedPaths: { type: 'array', items: { type: 'string' } },
+                  hasCredentials: { type: 'boolean' },
+                  credentialsType: { type: ['string', 'null'] },
                   updatedAt: { type: 'string' },
                 },
               },
@@ -703,7 +761,7 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
       reply: FastifyReply
     ) => {
       const { targetId } = request.params;
-      const { name, notes, authorizedPaths } = request.body;
+      const { name, notes, authorizedPaths, credentials } = request.body;
 
       const [existing] = await fastify.db
         .select({ id: schema.targets.id })
@@ -734,6 +792,35 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
       if (authorizedPaths !== undefined) {
         updates.authorizedPaths = normalizeAuthorizedPaths(authorizedPaths);
       }
+      if (credentials !== undefined) {
+        if (credentials === null) {
+          updates.encryptedCredentials = null;
+          updates.credentialsType = null;
+        } else {
+          const encKey = fastify.config.CREDENTIALS_ENCRYPTION_KEY;
+          if (!encKey) {
+            return reply.status(400).send({
+              error: {
+                code: 'CREDENTIALS_KEY_NOT_CONFIGURED',
+                message: 'CREDENTIALS_ENCRYPTION_KEY must be configured on the server to store target credentials',
+                requestId: request.id,
+              },
+            });
+          }
+          const credParse = TargetCredentialsSchema.safeParse(credentials);
+          if (!credParse.success) {
+            return reply.status(400).send({
+              error: {
+                code: 'INVALID_CREDENTIALS',
+                message: credParse.error.issues[0]?.message ?? 'Invalid target credentials payload',
+                requestId: request.id,
+              },
+            });
+          }
+          updates.encryptedCredentials = encryptCredentials(credParse.data, encKey);
+          updates.credentialsType = credParse.data.type;
+        }
+      }
 
       const [updatedTarget] = await fastify.db
         .update(schema.targets)
@@ -747,6 +834,8 @@ export async function targetRoutes(fastify: FastifyInstance): Promise<void> {
           name: updatedTarget!.name,
           notes: updatedTarget!.notes,
           authorizedPaths: normalizeAuthorizedPaths(updatedTarget!.authorizedPaths),
+          hasCredentials: Boolean(updatedTarget!.encryptedCredentials),
+          credentialsType: updatedTarget!.credentialsType ?? null,
           updatedAt: updatedTarget!.updatedAt.toISOString(),
         },
       });

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import { and, desc, eq, gte, ilike, lte, sql, type SQL } from 'drizzle-orm';
 import { auditEvents, users } from '../db/schema.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 
 interface ListAuditQuery {
   page?: number;
@@ -20,7 +20,7 @@ export async function auditRoutes(
   fastify.get(
     '/',
     {
-      preHandler: requireAuth,
+      preHandler: [requireAuth, requireRole('admin')],
       schema: {
         querystring: {
           type: 'object',

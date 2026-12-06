@@ -63,6 +63,15 @@ export function Layout(): React.ReactElement {
           </Link>
 
           <Link
+            to="/schedules"
+            className="nav-link"
+            activeProps={{ className: 'nav-link active' }}
+          >
+            <span style={{ fontSize: '1.1rem' }}>🗓️</span>
+            <span>Schedules</span>
+          </Link>
+
+          <Link
             to="/audit"
             className="nav-link"
             activeProps={{ className: 'nav-link active' }}

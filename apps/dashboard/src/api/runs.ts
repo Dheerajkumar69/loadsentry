@@ -101,6 +101,16 @@ export async function previewRun(data: {
   durationSeconds?: number;
   maxVUs?: number;
   expectedStatus?: number;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  endpoints?: Array<{
+    path: string;
+    method?: string;
+    weight?: number;
+    headers?: Record<string, string>;
+    body?: string;
+  }>;
   confirmProductionRisk?: boolean;
   config?: Record<string, unknown>;
 }): Promise<RunPreviewResponse> {
@@ -113,13 +123,24 @@ export async function previewRun(data: {
   });
 }
 
-export async function createRun(data: CreateRunBody & {
+export async function createRun(data: Omit<CreateRunBody, 'endpoints'> & {
   path?: string;
   ratePerSecond?: number;
   rps?: number;
   durationSeconds?: number;
   maxVUs?: number;
   expectedStatus?: number | number[];
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD';
+  headers?: Record<string, string>;
+  body?: string;
+  endpoints?: Array<{
+    path: string;
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD';
+    weight: number;
+    expectedStatus?: number[];
+    headers?: Record<string, string>;
+    body?: string;
+  }>;
   thresholds?: Array<{ metric: string; operator: string; value: number }>;
 }): Promise<Run> {
   // Normalize: use ratePerSecond, flatten expectedStatus array → int

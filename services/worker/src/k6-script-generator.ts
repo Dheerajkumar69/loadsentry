@@ -11,9 +11,23 @@ export const ThresholdsSchema = z.object({
   max_error_rate: z.number().min(0).max(1).default(0.05),
 });
 
+export const HttpMethodSchema = z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
+
+export const ScenarioEndpointSchema = z.object({
+  path: z.string().startsWith('/'),
+  method: HttpMethodSchema.default('GET'),
+  weight: z.number().min(0.01).max(100).default(1),
+  expectedStatus: z.array(z.number().int().min(100).max(599)).optional(),
+  headers: z.record(z.string()).optional(),
+  body: z.string().max(65536).optional(),
+});
+
 export const EffectiveRunConfigSchema = z.object({
   targetUrl: z.string().url(),
-  method: z.literal('GET').default('GET'),
+  method: HttpMethodSchema.default('GET'),
+  headers: z.record(z.string()).optional(),
+  body: z.string().max(65536).optional(),
+  endpoints: z.array(ScenarioEndpointSchema).min(1).max(20).optional(),
   profileType: z.enum(['smoke', 'fixed_rate', 'gradual_load']).or(z.string()),
   ratePerSecond: z.number().min(0.1),
   durationSeconds: z.number().int().min(1),
@@ -26,12 +40,17 @@ export const EffectiveRunConfigSchema = z.object({
   thresholds: ThresholdsSchema,
 });
 
+export type HttpMethod = z.infer<typeof HttpMethodSchema>;
+export type ScenarioEndpoint = z.infer<typeof ScenarioEndpointSchema>;
 export type StageConfig = z.infer<typeof StageConfigSchema>;
 export type Thresholds = z.infer<typeof ThresholdsSchema>;
 
 export interface EffectiveRunConfig {
   targetUrl: string;
-  method: 'GET';
+  method: HttpMethod;
+  headers?: Record<string, string> | undefined;
+  body?: string | undefined;
+  endpoints?: ScenarioEndpoint[] | undefined;
   profileType: 'smoke' | 'fixed_rate' | 'gradual_load' | string;
   ratePerSecond: number;
   durationSeconds: number;
@@ -143,10 +162,39 @@ import { check } from 'k6';
 export const options = ${optionsJson};
 
 const targetUrl = __ENV.TARGET_URL;
+const httpMethod = __ENV.HTTP_METHOD || 'GET';
+const baseHeaders = __ENV.HTTP_HEADERS_JSON ? JSON.parse(__ENV.HTTP_HEADERS_JSON) : {};
+const authHeaders = __ENV.AUTH_HEADERS_JSON ? JSON.parse(__ENV.AUTH_HEADERS_JSON) : {};
+const defaultBody = __ENV.HTTP_BODY || null;
+const endpoints = __ENV.ENDPOINTS_JSON ? JSON.parse(__ENV.ENDPOINTS_JSON) : null;
 const expectedStatus = parseInt(__ENV.EXPECTED_STATUS || '200', 10);
 const requestTimeoutMs = parseInt(__ENV.REQUEST_TIMEOUT_MS || '30000', 10);
 const maxIterations = parseInt(__ENV.MAX_ITERATIONS || '0', 10);
 const requestTimeout = \`\${requestTimeoutMs}ms\`;
+
+function pickWeightedEndpoint(list) {
+  if (!list || list.length === 0) return null;
+  let total = 0;
+  for (let i = 0; i < list.length; i++) {
+    total += (list[i].weight || 1);
+  }
+  let r = Math.random() * total;
+  for (let i = 0; i < list.length; i++) {
+    r -= (list[i].weight || 1);
+    if (r <= 0) return list[i];
+  }
+  return list[list.length - 1];
+}
+
+function resolveUrl(baseUrl, path) {
+  try {
+    const idx = baseUrl.indexOf('/', baseUrl.indexOf('://') + 3);
+    const origin = idx === -1 ? baseUrl : baseUrl.slice(0, idx);
+    return origin + path;
+  } catch (_) {
+    return baseUrl;
+  }
+}
 
 export default function () {
   if (maxIterations > 0 && exec.scenario.iterationInTest >= maxIterations) {
@@ -154,18 +202,31 @@ export default function () {
     return;
   }
 
+  const ep = pickWeightedEndpoint(endpoints);
+  const reqMethod = ep ? (ep.method || 'GET') : httpMethod;
+  const reqUrl = ep ? resolveUrl(targetUrl, ep.path) : targetUrl;
+  const reqBody = ep && ep.body !== undefined ? ep.body : defaultBody;
+  const mergedHeaders = Object.assign({}, baseHeaders, ep && ep.headers ? ep.headers : {}, authHeaders);
+  const allowedStatuses = ep && Array.isArray(ep.expectedStatus) && ep.expectedStatus.length > 0
+    ? ep.expectedStatus
+    : [expectedStatus];
+
   const params = {
     redirects: 0,
     timeout: requestTimeout,
+    headers: mergedHeaders,
     tags: {
-      expected_status: String(expectedStatus),
+      expected_status: String(allowedStatuses[0]),
+      endpoint: ep ? ep.path : 'default',
+      method: reqMethod,
     },
   };
 
-  const res = http.get(targetUrl, params);
+  const payload = (reqMethod === 'GET' || reqMethod === 'HEAD') ? null : reqBody;
+  const res = http.request(reqMethod, reqUrl, payload, params);
 
   check(res, {
-    'status is expected': (r) => r.status === expectedStatus,
+    'status is expected': (r) => allowedStatuses.indexOf(r.status) !== -1,
   });
 }
 `;

@@ -5,6 +5,7 @@ import { getEmergencyStop, setEmergencyStop, getServerLimits } from '../api/sett
 import { listWorkers, isWorkerOnline } from '../api/workers.js';
 import { changePassword } from '../api/auth.js';
 import { useAuth } from '../hooks/useAuth.js';
+import { AdminManagementCards } from '../components/AdminManagementCards.js';
 import { Card, CardHeader, CardTitle, CardBody } from '../components/Card.js';
 import { Alert } from '../components/Alert.js';
 import { Spinner } from '../components/Spinner.js';
@@ -397,6 +398,8 @@ export function SettingsPage(): React.ReactElement {
           </form>
         </CardBody>
       </Card>
+
+      {user?.role === 'admin' && <AdminManagementCards />}
 
       {/* Activation Confirmation Modal */}
       {showConfirmModal && (

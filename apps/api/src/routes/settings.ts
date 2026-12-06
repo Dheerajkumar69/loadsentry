@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import { eq, inArray } from 'drizzle-orm';
 import { systemSettings, testRuns, auditEvents } from '../db/schema.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 
 interface EmergencyStopSetting {
   active: boolean;
@@ -67,7 +67,7 @@ export async function settingsRoutes(
   fastify.post(
     '/emergency-stop',
     {
-      preHandler: requireAuth,
+      preHandler: [requireAuth, requireRole('admin')],
       schema: {
         body: {
           type: 'object',

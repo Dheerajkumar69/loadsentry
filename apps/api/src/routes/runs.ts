@@ -15,13 +15,21 @@ import {
 import { requireAuth } from '../middleware/auth.js';
 import { isPrivateAddress } from '../lib/url-validator.js';
 import crypto from 'node:crypto';
-import { isBlockedAddress, signRunManifest } from '@loadsentry/safety-policy';
+import {
+  isBlockedAddress,
+  signRunManifest,
+  TargetCredentialsSchema,
+  encryptCredentials,
+  redactSensitiveData,
+  type TargetCredentials,
+} from '@loadsentry/safety-policy';
 import {
   generateHtmlReport,
   generateCsvReport,
   generateSummaryCsv,
   extractBucketMetrics,
 } from '../lib/report-generator.js';
+import { validateRunHttpConfig } from '../lib/request-validator.js';
 
 interface PreviewRunBody {
   targetId: string;
@@ -36,10 +44,25 @@ interface PreviewRunBody {
     p99_latency_ms?: number;
     max_error_rate?: number;
   };
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  endpoints?: Array<{
+    path: string;
+    method?: string;
+    weight?: number;
+    expectedStatus?: number[];
+    headers?: Record<string, string>;
+    body?: string;
+  }>;
   confirmProductionRisk?: boolean;
   // Dashboard sends these nested under `config`
   config?: {
     path?: string;
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    endpoints?: PreviewRunBody['endpoints'];
     ratePerSecond?: number;
     durationSeconds?: number;
     maxVUs?: number;
@@ -53,6 +76,7 @@ interface PreviewRunBody {
 interface CreateRunBody extends PreviewRunBody {
   idempotencyKey?: string;
   rps?: number; // Dashboard sends rps instead of ratePerSecond
+  credentials?: TargetCredentials;
 }
 
 interface ListRunsQuery {
@@ -173,6 +197,21 @@ export async function runRoutes(
 ): Promise<void> {
   // All run routes require authentication
   fastify.addHook('preHandler', requireAuth);
+  fastify.addHook('preHandler', async (request, reply) => {
+    const isReadOnlyCompute =
+      request.method === 'POST' &&
+      (request.url.endsWith('/preview') || request.url.endsWith('/compare'));
+    if (
+      request.method !== 'GET' &&
+      !isReadOnlyCompute &&
+      request.user &&
+      !['admin', 'operator'].includes(request.user.role)
+    ) {
+      return reply.status(403).send({
+        error: { code: 'FORBIDDEN', message: 'Viewer role is read-only' },
+      });
+    }
+  });
 
   /**
    * Helper: checks if emergency stop is currently active.
@@ -294,10 +333,25 @@ export async function runRoutes(
         canLaunch = false;
       }
 
-      // 5. Active run concurrency check (include queued runs)
+      // 5. Active run concurrency check (global + per-target lock)
       const activeCount = await getActiveRunCount();
-      if (activeCount > 0) {
-        warnings.push('Another test run is currently active. LoadSentry limits tests to 1 concurrent run globally.');
+      if (activeCount >= config.MAX_CONCURRENT_TESTS) {
+        warnings.push(
+          `Global concurrent run limit (${config.MAX_CONCURRENT_TESTS}) reached. Another test run is currently active.`
+        );
+        canLaunch = false;
+      }
+      const [targetActive] = await db
+        .select({ count: sql<string>`count(*)` })
+        .from(testRuns)
+        .where(
+          and(
+            eq(testRuns.targetId, target.id),
+            inArray(testRuns.state, ['queued', 'starting', 'running', 'stopping'])
+          )
+        );
+      if (parseInt(targetActive?.count ?? '0', 10) > 0) {
+        warnings.push('This target already has an active or queued test run (per-target concurrency limit is 1).');
         canLaunch = false;
       }
 
@@ -349,6 +403,25 @@ export async function runRoutes(
         canLaunch = false;
       }
 
+      const httpValidation = validateRunHttpConfig(
+        {
+          method: flatBody.method ?? profileConfig.method,
+          headers: flatBody.headers ?? profileConfig.headers,
+          body: flatBody.body ?? profileConfig.body,
+          endpoints: flatBody.endpoints ?? profileConfig.endpoints,
+        },
+        isPathAuthorized,
+        target.authorizedPaths
+      );
+      if (httpValidation.error) {
+        warnings.push(httpValidation.error);
+        canLaunch = false;
+      }
+      const validatedHttp = httpValidation.value ?? { method: 'GET' as const };
+      const selectedEndpoints = validatedHttp.endpoints
+        ? validatedHttp.endpoints.map((ep) => `${ep.method} ${ep.path} (${ep.weight})`)
+        : [`${validatedHttp.method} ${path}`];
+
       const previewData = {
         profileId: profile?.id ?? '',
         targetId: target.id,
@@ -356,13 +429,13 @@ export async function runRoutes(
         normalizedTarget: target.baseUrl,
         environment: target.environment,
         path,
-        method: 'GET',
+        method: validatedHttp.method,
         verificationStatus: target.verificationStatus,
         estimatedDurationSeconds: effectiveDuration,
         maxVirtualUsers: effectiveVUs,
         maxRequestsPerSecond: effectiveRps,
         maxTotalRequests: totalPlannedRequests,
-        selectedEndpoints: [path],
+        selectedEndpoints,
         warnings,
         isProductionTarget: isProduction,
         requiresExplicitConfirmation: isProduction,
@@ -574,6 +647,26 @@ export async function runRoutes(
           },
         });
       }
+
+      const httpValidation = validateRunHttpConfig(
+        {
+          method: body.method ?? body.config?.method ?? profileConfig.method,
+          headers: body.headers ?? body.config?.headers ?? profileConfig.headers,
+          body: body.body ?? body.config?.body ?? profileConfig.body,
+          endpoints: body.endpoints ?? body.config?.endpoints ?? profileConfig.endpoints,
+        },
+        isPathAuthorized,
+        target.authorizedPaths
+      );
+      if (httpValidation.error || !httpValidation.value) {
+        return reply.status(400).send({
+          error: {
+            code: 'INVALID_HTTP_CONFIG',
+            message: httpValidation.error ?? 'Invalid HTTP request configuration',
+          },
+        });
+      }
+      const validatedHttp = httpValidation.value;
       const targetUrl = `${target.baseUrl.replace(/\/$/, '')}${path}`;
 
       const thresholds = body.thresholds ?? profileConfig.thresholds ?? {
@@ -585,6 +678,10 @@ export async function runRoutes(
         targetId: target.id,
         targetUrl,
         path,
+        method: validatedHttp.method,
+        ...(validatedHttp.headers ? { headers: validatedHttp.headers } : {}),
+        ...(validatedHttp.body !== undefined ? { body: validatedHttp.body } : {}),
+        ...(validatedHttp.endpoints ? { endpoints: validatedHttp.endpoints } : {}),
         ratePerSecond: rawRps,
         durationSeconds: rawDuration,
         maxVUs: rawVUs,
@@ -597,7 +694,10 @@ export async function runRoutes(
         targetId: target.id,
         targetUrl,
         path,
-        method: 'GET',
+        method: validatedHttp.method,
+        ...(validatedHttp.headers ? { headers: validatedHttp.headers } : {}),
+        ...(validatedHttp.body !== undefined ? { body: validatedHttp.body } : {}),
+        ...(validatedHttp.endpoints ? { endpoints: validatedHttp.endpoints } : {}),
         profileType: profile.profileType,
         ratePerSecond: effectiveRps,
         durationSeconds: effectiveDuration,
@@ -617,17 +717,66 @@ export async function runRoutes(
         maxTotalRequests: config.MAX_TOTAL_REQUESTS,
       };
 
+      // Resolve encrypted credentials (run-level override or target-level default)
+      let encryptedCredentials: string | null = target.encryptedCredentials ?? null;
+      if (body.credentials !== undefined && body.credentials !== null) {
+        if (!config.CREDENTIALS_ENCRYPTION_KEY) {
+          return reply.status(400).send({
+            error: {
+              code: 'CREDENTIALS_KEY_NOT_CONFIGURED',
+              message: 'CREDENTIALS_ENCRYPTION_KEY must be configured on the server to use run credentials',
+            },
+          });
+        }
+        const credParse = TargetCredentialsSchema.safeParse(body.credentials);
+        if (!credParse.success) {
+          return reply.status(400).send({
+            error: {
+              code: 'INVALID_CREDENTIALS',
+              message: credParse.error.issues[0]?.message ?? 'Invalid credentials payload',
+            },
+          });
+        }
+        encryptedCredentials = encryptCredentials(credParse.data, config.CREDENTIALS_ENCRYPTION_KEY);
+      }
+
       // Transactional check and queue insert
       let newRun: TestRun;
       try {
         newRun = await db.transaction(async (tx) => {
-          const [activeCheck] = await tx
-            .select({ count: sql<string>`count(*)` })
+          const activeRuns = await tx
+            .select({
+              id: testRuns.id,
+              targetId: testRuns.targetId,
+              effectiveConfig: testRuns.effectiveConfig,
+            })
             .from(testRuns)
             .where(inArray(testRuns.state, ['queued', 'starting', 'running', 'stopping']));
-          const activeCount = parseInt(activeCheck?.count ?? '0', 10);
-          if (activeCount >= config.MAX_CONCURRENT_TESTS) {
+
+          if (activeRuns.length >= config.MAX_CONCURRENT_TESTS) {
             throw new Error('MAX_CONCURRENT_RUNS_REACHED');
+          }
+
+          if (activeRuns.some((r) => r.targetId === target.id)) {
+            throw new Error('TARGET_CONCURRENT_RUN_ACTIVE');
+          }
+
+          // Aggregate deployment-wide VU & RPS budget check across concurrent runs
+          const maxDeploymentVus =
+            config.MAX_DEPLOYMENT_VUS ?? config.MAX_VIRTUAL_USERS * config.MAX_CONCURRENT_TESTS;
+          const maxDeploymentRps =
+            config.MAX_DEPLOYMENT_RPS ?? config.MAX_REQUESTS_PER_SECOND * config.MAX_CONCURRENT_TESTS;
+          const activeVUs = activeRuns.reduce((sum, r) => {
+            const cfg = (r.effectiveConfig ?? {}) as Record<string, unknown>;
+            return sum + (typeof cfg.maxVUs === 'number' ? cfg.maxVUs : 0);
+          }, 0);
+          const activeRps = activeRuns.reduce((sum, r) => {
+            const cfg = (r.effectiveConfig ?? {}) as Record<string, unknown>;
+            return sum + (typeof cfg.ratePerSecond === 'number' ? cfg.ratePerSecond : 0);
+          }, 0);
+
+          if (activeVUs + effectiveVUs > maxDeploymentVus || activeRps + effectiveRps > maxDeploymentRps) {
+            throw new Error('DEPLOYMENT_BUDGET_EXCEEDED');
           }
 
           const runId = crypto.randomUUID();
@@ -657,6 +806,7 @@ export async function runRoutes(
               configSnapshot: effectiveConfig,
               effectiveLimits,
               manifestSignature,
+              encryptedCredentials,
               idempotencyKey: body.idempotencyKey || null,
               queuedAt: new Date(),
             })
@@ -672,7 +822,7 @@ export async function runRoutes(
             action: 'run.queued',
             targetType: 'test_run',
             runId: run.id,
-            metadata: { targetUrl, effectiveConfig },
+            metadata: { targetUrl, effectiveConfig: redactSensitiveData(effectiveConfig) },
           });
 
           return run;
@@ -682,7 +832,23 @@ export async function runRoutes(
           return reply.status(409).send({
             error: {
               code: 'MAX_CONCURRENT_RUNS_REACHED',
-              message: `Another test run is currently active. Limit is ${config.MAX_CONCURRENT_TESTS} concurrent run.`,
+              message: `Concurrent run limit (${config.MAX_CONCURRENT_TESTS}) reached.`,
+            },
+          });
+        }
+        if (err.message === 'TARGET_CONCURRENT_RUN_ACTIVE') {
+          return reply.status(409).send({
+            error: {
+              code: 'TARGET_CONCURRENT_RUN_ACTIVE',
+              message: 'Target already has an active or queued test run. Per-target concurrency limit is 1.',
+            },
+          });
+        }
+        if (err.message === 'DEPLOYMENT_BUDGET_EXCEEDED') {
+          return reply.status(409).send({
+            error: {
+              code: 'DEPLOYMENT_BUDGET_EXCEEDED',
+              message: 'Aggregate deployment VU or RPS budget across concurrent runs would be exceeded.',
             },
           });
         }
@@ -690,9 +856,10 @@ export async function runRoutes(
         throw err;
       }
 
-        // Format run matching frontend interface
+        // Format run matching frontend interface (strip encryptedCredentials)
+        const { encryptedCredentials: _omittedCreds, ...safeRun } = newRun;
         const formattedRun = {
-          ...newRun,
+          ...safeRun,
           targetName: target.name,
           createdAt: newRun.createdAt.toISOString(),
           queuedAt: newRun.queuedAt ? newRun.queuedAt.toISOString() : null,
@@ -1062,7 +1229,7 @@ export async function runRoutes(
         },
         thresholdResults: ((summary.thresholdOutcomes ?? summary.thresholdResults ?? []) as Array<Record<string, unknown>>).map((t) => ({ metric: t['metric'], target: t['threshold'] ?? t['target'], actual: t['actual'], passed: t['passed'] })),
         statusCodes: summary.statusCodes ?? {},
-        effectiveConfig: (run.effectiveConfig as Record<string, unknown>) ?? {},
+        effectiveConfig: redactSensitiveData((run.effectiveConfig as Record<string, unknown>) ?? {}),
         buckets,
         warnings: summary.dataQualityWarnings ?? summary.warnings ?? [],
         findings: findings.map((f) => ({

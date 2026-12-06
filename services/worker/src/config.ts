@@ -3,6 +3,8 @@ import { z } from 'zod';
 export const WorkerConfigSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   JOB_MANIFEST_SECRET: z.string().min(32, 'JOB_MANIFEST_SECRET must be at least 32 characters'),
+  CREDENTIALS_ENCRYPTION_KEY: z.string().min(32).optional(),
+  METRICS_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   WORKER_ID: z.string().default(''),
   POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(30000).default(3000),
   K6_BINARY_PATH: z.string().default('k6'),
@@ -14,6 +16,7 @@ export const WorkerConfigSchema = z.object({
   MAX_VIRTUAL_USERS: z.coerce.number().int().min(1).max(500).default(10),
   MAX_DURATION_SECONDS: z.coerce.number().int().min(10).max(86400).default(180),
   MAX_TOTAL_REQUESTS: z.coerce.number().int().min(1).max(1000000).default(1000),
+  MAX_CONCURRENT_TESTS: z.coerce.number().int().min(1).max(10).default(1),
   HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(1000).max(30000).default(5000),
   LEASE_DURATION_MS: z.coerce.number().int().min(10000).max(300000).default(60000),
   GRACEFUL_STOP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),

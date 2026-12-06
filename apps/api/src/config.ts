@@ -14,6 +14,7 @@ export const ConfigSchema = z.object({
   SESSION_SECRET: z.string().min(32),
   WORKER_SECRET: z.string().min(32),
   JOB_MANIFEST_SECRET: z.string().min(32),
+  CREDENTIALS_ENCRYPTION_KEY: z.string().min(32).optional(),
 
   // Safety policy
   ALLOW_PRIVATE_TARGETS: z.enum(['true', 'false']).default('false').transform(v => v === 'true'),
@@ -22,6 +23,8 @@ export const ConfigSchema = z.object({
   MAX_DURATION_SECONDS: z.coerce.number().int().min(10).max(86400).default(60),
   MAX_TOTAL_REQUESTS: z.coerce.number().int().min(1).max(1000000).default(300),
   MAX_CONCURRENT_TESTS: z.coerce.number().int().min(1).max(10).default(1),
+  MAX_DEPLOYMENT_VUS: z.coerce.number().int().min(1).max(2000).optional(),
+  MAX_DEPLOYMENT_RPS: z.coerce.number().min(0.1).max(2000).optional(),
 
   // CORS & Cookies
   DASHBOARD_ORIGIN: z.string().default('http://localhost:5173'),

@@ -20,6 +20,14 @@ export function NewTestPage(): React.ReactElement {
   const [selectedTargetId, setSelectedTargetId] = useState(initialTargetId);
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [path, setPath] = useState('/');
+  const [method, setMethod] = useState<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD'>('GET');
+  const [headersText, setHeadersText] = useState('');
+  const [bodyText, setBodyText] = useState('');
+  const [useMultiEndpoint, setUseMultiEndpoint] = useState(false);
+  const [endpoints, setEndpoints] = useState<Array<{ path: string; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD'; weight: number; body?: string }>>([
+    { path: '/', method: 'GET', weight: 0.7 },
+    { path: '/health', method: 'GET', weight: 0.3 },
+  ]);
   const [ratePerSecond, setRatePerSecond] = useState<number>(1);
   const [durationSeconds, setDurationSeconds] = useState<number>(30);
   const [maxVUs, setMaxVUs] = useState<number>(2);
@@ -147,18 +155,33 @@ export function NewTestPage(): React.ReactElement {
     },
   });
 
+  const parseHeadersOrThrow = (): Record<string, string> | undefined => {
+    if (!headersText.trim()) return undefined;
+    const parsed = JSON.parse(headersText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Custom headers must be a JSON object of string key/value pairs');
+    }
+    return parsed as Record<string, string>;
+  };
+
   const previewMutation = useMutation({
-    mutationFn: () =>
-      previewRun({
+    mutationFn: () => {
+      const headers = parseHeadersOrThrow();
+      return previewRun({
         targetId: selectedTargetId,
         profileId: selectedProfileId,
         path,
+        method,
+        ...(headers ? { headers } : {}),
+        ...(bodyText.trim() && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? { body: bodyText } : {}),
+        ...(useMultiEndpoint ? { endpoints } : {}),
         ratePerSecond,
         durationSeconds,
         maxVUs,
         expectedStatus,
         confirmProductionRisk,
-      }),
+      });
+    },
     onSuccess: (data) => {
       setPreview(data);
       setPreviewError(null);
@@ -170,17 +193,23 @@ export function NewTestPage(): React.ReactElement {
   });
 
   const launchMutation = useMutation({
-    mutationFn: () =>
-      createRun({
+    mutationFn: () => {
+      const headers = parseHeadersOrThrow();
+      return createRun({
         targetId: selectedTargetId,
         profileId: selectedProfileId,
         path,
+        method,
+        ...(headers ? { headers } : {}),
+        ...(bodyText.trim() && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? { body: bodyText } : {}),
+        ...(useMultiEndpoint ? { endpoints } : {}),
         ratePerSecond,
         durationSeconds,
         maxVUs,
         expectedStatus,
         confirmProductionRisk,
-      }),
+      });
+    },
     onSuccess: (run) => {
       navigate({ to: '/runs/$id', params: { id: run.id } });
     },
@@ -373,7 +402,29 @@ export function NewTestPage(): React.ReactElement {
                   placeholder="/fast"
                   required
                 />
-                <span style={{ fontSize: '0.75rem', color: 'var(--gray-500)' }}>Single GET endpoint</span>
+                <span style={{ fontSize: '0.75rem', color: 'var(--gray-500)' }}>Primary endpoint path</span>
+              </div>
+
+              <div>
+                <label htmlFor="method-select" className="form-label">
+                  HTTP Method
+                </label>
+                <select
+                  id="method-select"
+                  className="form-select"
+                  value={method}
+                  onChange={(e) => {
+                    setMethod(e.target.value as typeof method);
+                    setPreview(null);
+                  }}
+                >
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                  <option value="HEAD">HEAD</option>
+                </select>
               </div>
 
               <div>
@@ -456,6 +507,140 @@ export function NewTestPage(): React.ReactElement {
                 />
                 <span style={{ fontSize: '0.75rem', color: 'var(--gray-500)' }}>Default 200 OK</span>
               </div>
+            </div>
+
+            <div className="grid grid-2" style={{ gap: '1rem', marginTop: '1rem' }}>
+              <div>
+                <label htmlFor="headers-input" className="form-label">
+                  Custom Headers (JSON, max 20)
+                </label>
+                <textarea
+                  id="headers-input"
+                  className="form-input"
+                  rows={2}
+                  value={headersText}
+                  onChange={(e) => {
+                    setHeadersText(e.target.value);
+                    setPreview(null);
+                  }}
+                  placeholder='{"Content-Type": "application/json", "X-Client": "loadsentry"}'
+                  style={{ fontFamily: 'monospace', fontSize: '0.8rem' }}
+                />
+              </div>
+              {['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && (
+                <div>
+                  <label htmlFor="body-input" className="form-label">
+                    Request Body (max 64 KB)
+                  </label>
+                  <textarea
+                    id="body-input"
+                    className="form-input"
+                    rows={2}
+                    value={bodyText}
+                    onChange={(e) => {
+                      setBodyText(e.target.value);
+                      setPreview(null);
+                    }}
+                    placeholder='{"item": "widget", "qty": 1}'
+                    style={{ fontFamily: 'monospace', fontSize: '0.8rem' }}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div style={{ marginTop: '1rem', padding: '0.75rem', background: 'var(--gray-50)', borderRadius: 'var(--radius)' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontWeight: 500, fontSize: '0.875rem' }}>
+                <input
+                  type="checkbox"
+                  checked={useMultiEndpoint}
+                  onChange={(e) => {
+                    setUseMultiEndpoint(e.target.checked);
+                    setPreview(null);
+                  }}
+                />
+                Use Weighted Multi-Endpoint Scenario Mix
+              </label>
+
+              {useMultiEndpoint && (
+                <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                  {endpoints.map((ep, idx) => (
+                    <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                      <select
+                        className="form-select"
+                        style={{ width: '110px' }}
+                        value={ep.method}
+                        onChange={(e) => {
+                          const next = [...endpoints];
+                          next[idx] = { ...ep, method: e.target.value as typeof ep.method };
+                          setEndpoints(next);
+                          setPreview(null);
+                        }}
+                      >
+                        <option value="GET">GET</option>
+                        <option value="POST">POST</option>
+                        <option value="PUT">PUT</option>
+                        <option value="PATCH">PATCH</option>
+                        <option value="DELETE">DELETE</option>
+                        <option value="HEAD">HEAD</option>
+                      </select>
+                      <input
+                        type="text"
+                        className="form-input"
+                        value={ep.path}
+                        onChange={(e) => {
+                          const next = [...endpoints];
+                          next[idx] = { ...ep, path: e.target.value };
+                          setEndpoints(next);
+                          setPreview(null);
+                        }}
+                        placeholder="/api/items"
+                      />
+                      <input
+                        type="number"
+                        className="form-input"
+                        style={{ width: '90px' }}
+                        min="0.01"
+                        max="100"
+                        step="0.05"
+                        value={ep.weight}
+                        onChange={(e) => {
+                          const next = [...endpoints];
+                          next[idx] = { ...ep, weight: parseFloat(e.target.value) || 0.1 };
+                          setEndpoints(next);
+                          setPreview(null);
+                        }}
+                        title="Weight"
+                      />
+                      {endpoints.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setEndpoints(endpoints.filter((_, i) => i !== idx));
+                            setPreview(null);
+                          }}
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {endpoints.length < 20 && (
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setEndpoints([...endpoints, { path: '/', method: 'GET', weight: 0.1 }]);
+                          setPreview(null);
+                        }}
+                      >
+                        + Add Endpoint
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div style={{ marginTop: '1.25rem', textAlign: 'right' }}>

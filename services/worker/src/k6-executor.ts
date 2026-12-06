@@ -9,6 +9,11 @@ export interface K6ExecutionOptions {
   k6BinaryPath: string;
   artifactsDir: string;
   targetUrl: string;
+  method?: string | undefined;
+  headers?: Record<string, string> | undefined;
+  authHeaders?: Record<string, string> | undefined;
+  body?: string | undefined;
+  endpoints?: unknown[] | undefined;
   expectedStatus: number;
   requestTimeoutMs: number;
   maxIterations?: number | undefined;
@@ -72,6 +77,11 @@ export class K6Executor {
       k6BinaryPath,
       artifactsDir,
       targetUrl,
+      method,
+      headers,
+      authHeaders,
+      body,
+      endpoints,
       expectedStatus,
       requestTimeoutMs,
       maxIterations,
@@ -102,6 +112,21 @@ export class K6Executor {
 
     if (maxIterations && maxIterations > 0) {
       sanitizedEnv['MAX_ITERATIONS'] = String(maxIterations);
+    }
+    if (method) {
+      sanitizedEnv['HTTP_METHOD'] = method;
+    }
+    if (headers && Object.keys(headers).length > 0) {
+      sanitizedEnv['HTTP_HEADERS_JSON'] = JSON.stringify(headers);
+    }
+    if (authHeaders && Object.keys(authHeaders).length > 0) {
+      sanitizedEnv['AUTH_HEADERS_JSON'] = JSON.stringify(authHeaders);
+    }
+    if (body !== undefined && body !== null) {
+      sanitizedEnv['HTTP_BODY'] = body;
+    }
+    if (endpoints && endpoints.length > 0) {
+      sanitizedEnv['ENDPOINTS_JSON'] = JSON.stringify(endpoints);
     }
 
     if (egressProxyUrl) {

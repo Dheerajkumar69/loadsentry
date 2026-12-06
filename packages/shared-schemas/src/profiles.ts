@@ -28,11 +28,58 @@ export const ThresholdSchema = z.object({
   abortOnFailure: z.boolean().default(false),
 });
 
+export const HttpMethodSchema = z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
+
+export const BLOCKED_HOP_BY_HOP_HEADERS = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailers',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+]);
+
+export const HttpHeadersSchema = z
+  .record(z.string().min(1).max(128), z.string().max(4096))
+  .refine((headers) => Object.keys(headers).length <= 20, {
+    message: 'Maximum 20 custom headers allowed',
+  })
+  .refine(
+    (headers) =>
+      Object.keys(headers).every((k) => !BLOCKED_HOP_BY_HOP_HEADERS.has(k.toLowerCase())),
+    {
+      message: 'Hop-by-hop headers (Host, Connection, Content-Length, etc.) are not allowed',
+    }
+  )
+  .refine(
+    (headers) =>
+      Object.entries(headers).every(
+        ([k, v]) => !/[\r\n]/.test(k) && !/[\r\n]/.test(v)
+      ),
+    {
+      message: 'Headers must not contain CR/LF characters',
+    }
+  );
+
+export const MAX_REQUEST_BODY_BYTES = 65536; // 64 KB
+
+export const HttpBodySchema = z
+  .string()
+  .refine((val) => Buffer.byteLength(val, 'utf8') <= MAX_REQUEST_BODY_BYTES, {
+    message: 'Request body must not exceed 64 KB (65536 bytes)',
+  });
+
 export const EndpointSchema = z.object({
   path: z.string().startsWith('/'),
-  method: z.enum(['GET', 'HEAD']).default('GET'),
+  method: HttpMethodSchema.default('GET'),
   expectedStatus: z.array(z.number().int().min(100).max(599)).default([200]),
-  weight: z.number().min(0).max(1).default(1),
+  weight: z.number().min(0.01).max(100).default(1),
+  headers: HttpHeadersSchema.optional(),
+  body: HttpBodySchema.optional(),
   tags: z.array(z.string()).default([]),
 });
 
@@ -55,6 +102,7 @@ export const ProfileSchema = CreateProfileBodySchema.extend({
   updatedAt: z.string().datetime(),
 });
 
+export type HttpMethod = z.infer<typeof HttpMethodSchema>;
 export type ProfileType = z.infer<typeof ProfileTypeSchema>;
 export type TrafficLimits = z.infer<typeof TrafficLimitsSchema>;
 export type Threshold = z.infer<typeof ThresholdSchema>;

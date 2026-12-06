@@ -12,26 +12,28 @@ export interface ClaimedRun {
   configSnapshot: Record<string, unknown>;
   effectiveLimits: Record<string, unknown>;
   manifestSignature: string | null;
+  encryptedCredentials?: string | null;
   startedAt: Date;
   createdAt: Date;
 }
 
 /**
  * Transactionally claims the oldest queued test run using SELECT FOR UPDATE SKIP LOCKED.
- * Guarantees single-concurrency enforcement across all workers.
+ * Enforces global concurrency ceiling and strict per-target concurrency lock (1 active run per target).
  */
 export async function claimNextJob(
   pool: pg.Pool,
   workerId: string,
   leaseDurationMs: number,
-  logger: Logger
+  logger: Logger,
+  maxConcurrentTests = 1
 ): Promise<ClaimedRun | null> {
   const client = await pool.connect();
 
   try {
     await client.query('BEGIN');
 
-    // 1. Check global concurrent run limit (LoadSentry safety policy: max 1 active test globally)
+    // 1. Check global concurrent run limit
     const activeCheckRes = await client.query<{ count: string }>(
       `SELECT count(*) as count
        FROM test_runs
@@ -40,12 +42,12 @@ export async function claimNextJob(
     );
 
     const activeCount = parseInt(activeCheckRes.rows[0]?.count ?? '0', 10);
-    if (activeCount > 0) {
+    if (activeCount >= maxConcurrentTests) {
       await client.query('ROLLBACK');
       return null;
     }
 
-    // 2. Select next queued run with FOR UPDATE SKIP LOCKED
+    // 2. Select next queued run with FOR UPDATE SKIP LOCKED, enforcing per-target lock (max 1 active run per target)
     const selectRes = await client.query<{
       id: string;
       profile_id: string | null;
@@ -57,12 +59,19 @@ export async function claimNextJob(
       config_snapshot: Record<string, unknown>;
       effective_limits: Record<string, unknown>;
       manifest_signature: string | null;
+      encrypted_credentials: string | null;
       created_at: Date;
     }>(
       `SELECT id, profile_id, profile_version, target_id, initiated_by, environment,
-              state, config_snapshot, effective_limits, manifest_signature, created_at
+              state, config_snapshot, effective_limits, manifest_signature, encrypted_credentials, created_at
        FROM test_runs
        WHERE state = 'queued'
+         AND NOT EXISTS (
+           SELECT 1 FROM test_runs active
+           WHERE active.target_id = test_runs.target_id
+             AND active.state IN ('starting', 'running', 'stopping')
+             AND (active.lease_expires_at IS NULL OR active.lease_expires_at > NOW())
+         )
        ORDER BY created_at ASC
        LIMIT 1
        FOR UPDATE SKIP LOCKED;`
@@ -86,6 +95,7 @@ export async function claimNextJob(
       config_snapshot: Record<string, unknown>;
       effective_limits: Record<string, unknown>;
       manifest_signature: string | null;
+      encrypted_credentials: string | null;
       started_at: Date;
       created_at: Date;
     }>(
@@ -98,7 +108,7 @@ export async function claimNextJob(
            updated_at = NOW()
        WHERE id = $3 AND state = 'queued'
        RETURNING id, profile_id, profile_version, target_id, initiated_by, environment,
-                 state, config_snapshot, effective_limits, manifest_signature, started_at, created_at;`,
+                 state, config_snapshot, effective_limits, manifest_signature, encrypted_credentials, started_at, created_at;`,
       [workerId, leaseDurationMs, candidate.id]
     );
 
@@ -137,6 +147,7 @@ export async function claimNextJob(
       configSnapshot: claimed.config_snapshot,
       effectiveLimits: claimed.effective_limits,
       manifestSignature: claimed.manifest_signature,
+      encryptedCredentials: claimed.encrypted_credentials ?? null,
       startedAt: claimed.started_at,
       createdAt: claimed.created_at,
     };

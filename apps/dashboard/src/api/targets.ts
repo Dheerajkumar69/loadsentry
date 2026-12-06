@@ -1,9 +1,18 @@
 import { apiRequest } from './client.js';
 import type { Target, CreateTargetBody, UpdateTargetBody, Verification } from '@loadsentry/shared-schemas';
 
+export type TargetCredentialsInput =
+  | { type: 'bearer'; token: string }
+  | { type: 'api_key'; headerName: string; apiKey: string }
+  | { type: 'basic'; username: string; password: string }
+  | { type: 'cookie'; cookie: string }
+  | { type: 'custom_header'; headerName: string; headerValue: string };
+
 export interface TargetWithVerifications extends Target {
   verifications?: Verification[];
   latestVerification?: Verification;
+  hasCredentials?: boolean;
+  credentialsType?: string | null;
 }
 
 export interface TargetsListResponse {
@@ -27,7 +36,7 @@ export async function getTarget(id: string): Promise<TargetWithVerifications> {
   return res;
 }
 
-export async function createTarget(data: CreateTargetBody): Promise<Target> {
+export async function createTarget(data: CreateTargetBody & { credentials?: TargetCredentialsInput | null }): Promise<Target> {
   const res = await apiRequest<{ target: Target } | Target>('/api/v1/targets', {
     method: 'POST',
     body: JSON.stringify(data),
@@ -38,7 +47,7 @@ export async function createTarget(data: CreateTargetBody): Promise<Target> {
   return res;
 }
 
-export async function updateTarget(id: string, data: UpdateTargetBody): Promise<Target> {
+export async function updateTarget(id: string, data: UpdateTargetBody & { credentials?: TargetCredentialsInput | null }): Promise<Target> {
   const res = await apiRequest<{ target: Target } | Target>(`/api/v1/targets/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(data),
