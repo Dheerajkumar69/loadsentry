@@ -409,10 +409,10 @@ export function SettingsPage(): React.ReactElement {
           onClose={() => setShowConfirmModal(false)}
         >
           <div style={{ marginBottom: '1rem' }}>
-            <p style={{ margin: 0, color: 'var(--danger-text)' }}>
-              ⚠️ Are you sure you want to trigger the global emergency stop? This will immediately terminate all active
-              load tests.
-            </p>
+            <Alert variant="danger">
+              Are you sure you want to trigger the global emergency stop? This will immediately
+              terminate all active load tests.
+            </Alert>
           </div>
           <div style={{ marginBottom: '1.25rem' }}>
             <label htmlFor="emergency-reason" className="form-label">

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useParams, Link } from '@tanstack/react-router';
+import { Zap } from 'lucide-react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { getTarget, startVerification, checkVerification } from '../api/targets.js';
 import { listRuns } from '../api/runs.js';
@@ -136,7 +137,7 @@ export function TargetDetailPage(): React.ReactElement {
               search={{ targetId: target.id }}
               className="btn btn-primary btn-lg"
             >
-              <span>⚡</span>
+              <Zap className="h-4 w-4" aria-hidden="true" />
               <span>Start Load Test</span>
             </Link>
           ) : (

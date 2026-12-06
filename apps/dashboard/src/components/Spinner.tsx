@@ -1,4 +1,6 @@
 import React from 'react';
+import { Loader2 } from 'lucide-react';
+import { cn } from '../lib/utils.js';
 
 export function Spinner({
   size = 'md',
@@ -9,40 +11,18 @@ export function Spinner({
   label?: string;
   center?: boolean;
 }): React.ReactElement {
-  const sizePx = size === 'sm' ? '1rem' : size === 'lg' ? '2.5rem' : '1.5rem';
-  const borderWidth = size === 'sm' ? '2px' : size === 'lg' ? '3px' : '2px';
+  const iconSize = size === 'sm' ? 'h-4 w-4' : size === 'lg' ? 'h-7 w-7' : 'h-5 w-5';
 
   const spinnerEl = (
-    <div
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '0.75rem',
-      }}
-    >
-      <div
-        className="spinner"
-        style={{
-          width: sizePx,
-          height: sizePx,
-          borderWidth,
-        }}
-      />
-      {label && <span style={{ color: 'var(--gray-600)', fontSize: '0.9rem' }}>{label}</span>}
+    <div className="inline-flex items-center gap-2.5" role="status" aria-live="polite">
+      <Loader2 className={cn('animate-spin text-current', iconSize)} aria-hidden="true" />
+      {label && <span className="text-sm font-medium text-slate-600">{label}</span>}
     </div>
   );
 
   if (center) {
     return (
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-          padding: '3rem',
-          width: '100%',
-        }}
-      >
+      <div className="flex w-full items-center justify-center p-12 text-blue-600">
         {spinnerEl}
       </div>
     );

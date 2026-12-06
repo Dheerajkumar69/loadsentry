@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useParams, Link } from '@tanstack/react-router';
+import { OctagonX, BarChart3 } from 'lucide-react';
 import {
   ResponsiveContainer,
   LineChart,
@@ -146,11 +147,13 @@ export function RunLivePage(): React.ReactElement {
               onClick={() => setShowStopModal(true)}
               disabled={run.state === 'stopping' || stopMutation.isPending}
             >
-              {run.state === 'stopping' ? 'Stopping Execution...' : '🛑 Stop Test Run'}
+              <OctagonX className="h-4 w-4" aria-hidden="true" />
+              <span>{run.state === 'stopping' ? 'Stopping Execution...' : 'Stop Test Run'}</span>
             </button>
           ) : (
             <Link to="/runs/$id/report" params={{ id: run.id }} className="btn btn-primary">
-              📊 View Full Report →
+              <BarChart3 className="h-4 w-4" aria-hidden="true" />
+              <span>View Full Report</span>
             </Link>
           )}
         </div>

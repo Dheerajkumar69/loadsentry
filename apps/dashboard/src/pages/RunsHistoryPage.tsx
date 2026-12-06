@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { Zap } from 'lucide-react';
 import { listRuns } from '../api/runs.js';
 import { listTargets } from '../api/targets.js';
 import { Card, CardBody } from '../components/Card.js';
@@ -51,7 +52,8 @@ export function RunsHistoryPage(): React.ReactElement {
           </p>
         </div>
         <Link to="/tests/new" className="btn btn-primary">
-          ⚡ Launch New Test
+          <Zap className="h-4 w-4" aria-hidden="true" />
+          <span>Launch New Test</span>
         </Link>
       </div>
 

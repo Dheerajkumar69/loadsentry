@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
+import { AlertTriangle, Search, CheckCircle2, Ban } from 'lucide-react';
 import { listTargets } from '../api/targets.js';
 import { listProfiles, createProfile, updateProfile, deleteProfile } from '../api/profiles.js';
 import { previewRun, createRun, type RunPreviewResponse } from '../api/runs.js';
@@ -294,8 +295,9 @@ export function NewTestPage(): React.ReactElement {
                       Origin: <code>{selectedTarget.baseUrl}</code>
                     </div>
                     {isProduction && selectedTarget.verificationStatus !== 'verified' && (
-                      <div style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '0.25rem' }}>
-                        ⚠️ Production target unverified — load test cannot be launched.
+                      <div className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-red-600">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Production target unverified — load test cannot be launched.</span>
                       </div>
                     )}
                   </div>
@@ -649,7 +651,14 @@ export function NewTestPage(): React.ReactElement {
                 className="btn btn-primary"
                 disabled={previewMutation.isPending || !selectedTargetId}
               >
-                {previewMutation.isPending ? <Spinner size="sm" /> : '🔍 Preview Workload & Safety Limits'}
+                {previewMutation.isPending ? (
+                  <Spinner size="sm" label="Validating..." />
+                ) : (
+                  <>
+                    <Search className="h-4 w-4" aria-hidden="true" />
+                    <span>Preview Workload &amp; Safety Limits</span>
+                  </>
+                )}
               </button>
             </div>
           </CardBody>
@@ -661,12 +670,22 @@ export function NewTestPage(): React.ReactElement {
         <Card style={{ border: '2px solid var(--primary)', marginBottom: '1.5rem' }}>
           <CardHeader style={{ background: 'var(--gray-50)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-              <CardTitle>3. Workload Preview & Verification</CardTitle>
+              <CardTitle>3. Workload Preview &amp; Verification</CardTitle>
               <span
                 className={`badge ${preview.canStart ? 'badge-success' : 'badge-danger'}`}
                 style={{ fontSize: '0.85rem' }}
               >
-                {preview.canStart ? '✓ Approved for Execution' : '🚫 Launch Blocked'}
+                {preview.canStart ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Approved for Execution</span>
+                  </>
+                ) : (
+                  <>
+                    <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Launch Blocked</span>
+                  </>
+                )}
               </span>
             </div>
           </CardHeader>

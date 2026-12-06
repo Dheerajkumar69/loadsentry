@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
+import { Plus, Trash2 } from 'lucide-react';
 import { listTargets, createTarget, deleteTarget, type TargetCredentialsInput } from '../api/targets.js';
 import { Card, CardHeader, CardTitle, CardBody } from '../components/Card.js';
 import { StatusBadge, EnvironmentBadge } from '../components/Badge.js';
@@ -130,7 +131,7 @@ export function TargetsPage(): React.ReactElement {
               setIsAddModalOpen(true);
             }}
           >
-            <span>+</span>
+            <Plus className="h-4 w-4" aria-hidden="true" />
             <span>Add Target</span>
           </button>
         </div>
@@ -239,12 +240,12 @@ export function TargetsPage(): React.ReactElement {
                             )}
                             <button
                               type="button"
-                              className="btn btn-sm btn-outline"
-                              style={{ color: 'var(--danger)', borderColor: 'transparent' }}
+                              className="btn btn-sm btn-outline border-transparent text-red-600 hover:bg-red-50 hover:border-red-200"
                               onClick={() => handleDelete(target.id, target.name)}
+                              aria-label={`Delete target ${target.name}`}
                               title="Delete target"
                             >
-                              🗑️
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
                             </button>
                           </div>
                         </td>
