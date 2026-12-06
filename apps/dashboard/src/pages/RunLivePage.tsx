@@ -38,7 +38,7 @@ export function RunLivePage(): React.ReactElement {
   const run = runQuery.data;
   const isLive = ['queued', 'starting', 'running', 'stopping'].includes(run?.state ?? '');
 
-  const { buckets, connectionStatus, summary } = useMetricsStream(runId, isLive);
+  const { buckets, connectionStatus, reconnectAttempt, nextRetryInMs, summary } = useMetricsStream(runId, isLive);
 
   const stopMutation = useMutation({
     mutationFn: (reason: string) => stopRun(runId, reason),
@@ -106,12 +106,32 @@ export function RunLivePage(): React.ReactElement {
         }}
       >
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.25rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.25rem', flexWrap: 'wrap' }}>
             <h1 style={{ margin: 0, fontSize: '1.75rem', fontWeight: 700 }}>
               Live Test Execution
             </h1>
             <RunStateBadge state={run.state} />
             <OutcomeBadge outcome={run.outcome} />
+            {isLive && (
+              <span
+                className={`badge ${
+                  connectionStatus === 'connected'
+                    ? 'badge-success'
+                    : connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
+                    ? 'badge-warning'
+                    : 'badge-danger'
+                }`}
+                title="Server-Sent Events live telemetry stream status"
+              >
+                {connectionStatus === 'connected'
+                  ? '● SSE Live'
+                  : connectionStatus === 'reconnecting'
+                  ? `↻ Reconnecting (attempt #${reconnectAttempt}${nextRetryInMs ? `, ${Math.round(nextRetryInMs / 1000)}s` : ''})`
+                  : connectionStatus === 'connecting'
+                  ? '◌ Connecting SSE...'
+                  : '✕ SSE Disconnected'}
+              </span>
+            )}
           </div>
           <div style={{ fontSize: '0.9rem', color: 'var(--gray-600)' }}>
             Target: <strong>{run.targetName}</strong> • Run ID: <code>{run.id}</code>

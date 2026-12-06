@@ -21,6 +21,7 @@ export function TargetsPage(): React.ReactElement {
   const [notes, setNotes] = useState('');
   const [authorizedPathsInput, setAuthorizedPathsInput] = useState('/');
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<{ id: string; name: string } | null>(null);
 
   const targetsQuery = useQuery({
     queryKey: ['targets'],
@@ -89,9 +90,7 @@ export function TargetsPage(): React.ReactElement {
   };
 
   const handleDelete = (id: string, targetName: string) => {
-    if (window.confirm(`Are you sure you want to delete target "${targetName}"? Historical test runs will be preserved.`)) {
-      deleteMutation.mutate(id);
-    }
+    setDeleteCandidate({ id, name: targetName });
   };
 
   const targets = targetsQuery.data ?? [];
@@ -356,6 +355,41 @@ export function TargetsPage(): React.ReactElement {
             />
           </div>
         </form>
+      </Modal>
+
+      {/* Delete Target Confirmation Modal */}
+      <Modal
+        isOpen={deleteCandidate !== null}
+        onClose={() => setDeleteCandidate(null)}
+        title="Delete Target"
+      >
+        <p style={{ margin: '0 0 1.25rem 0', color: 'var(--gray-700)' }}>
+          Are you sure you want to delete target <strong>{deleteCandidate?.name}</strong>? Historical test runs will be
+          preserved.
+        </p>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setDeleteCandidate(null)}
+            disabled={deleteMutation.isPending}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={() => {
+              if (!deleteCandidate) return;
+              deleteMutation.mutate(deleteCandidate.id, {
+                onSettled: () => setDeleteCandidate(null),
+              });
+            }}
+            disabled={deleteMutation.isPending}
+          >
+            {deleteMutation.isPending ? 'Deleting...' : 'Delete Target'}
+          </button>
+        </div>
       </Modal>
     </div>
   );

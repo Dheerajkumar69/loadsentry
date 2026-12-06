@@ -48,3 +48,13 @@ export async function logout(): Promise<{ success: boolean }> {
     method: 'POST',
   });
 }
+
+export async function changePassword(data: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ message: string }> {
+  return apiRequest<{ message: string }>('/api/v1/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}

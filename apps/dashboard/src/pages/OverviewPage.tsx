@@ -1,18 +1,22 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { listTargets } from '../api/targets.js';
 import { listRuns } from '../api/runs.js';
 import { getHealth } from '../api/health.js';
+import { listWorkers, isWorkerOnline } from '../api/workers.js';
 import { getEmergencyStop, setEmergencyStop } from '../api/settings.js';
 import { Card, CardHeader, CardTitle, CardBody, MetricCard } from '../components/Card.js';
 import { RunStateBadge, OutcomeBadge, EnvironmentBadge, StatusBadge } from '../components/Badge.js';
 import { Alert } from '../components/Alert.js';
 import { Spinner } from '../components/Spinner.js';
 import { EmptyState } from '../components/EmptyState.js';
+import { Modal } from '../components/Modal.js';
 
 export function OverviewPage(): React.ReactElement {
   const queryClient = useQueryClient();
+  const [showEmergencyModal, setShowEmergencyModal] = useState(false);
+  const [emergencyReason, setEmergencyReason] = useState('');
 
   const targetsQuery = useQuery({
     queryKey: ['targets'],
@@ -31,6 +35,12 @@ export function OverviewPage(): React.ReactElement {
     refetchInterval: 10000,
   });
 
+  const workersQuery = useQuery({
+    queryKey: ['workers'],
+    queryFn: listWorkers,
+    refetchInterval: 5000,
+  });
+
   const emergencyStopQuery = useQuery({
     queryKey: ['settings', 'emergency-stop'],
     queryFn: getEmergencyStop,
@@ -38,8 +48,14 @@ export function OverviewPage(): React.ReactElement {
   });
 
   const emergencyStopMutation = useMutation({
-    mutationFn: (active: boolean) => setEmergencyStop(active, active ? 'Emergency stop triggered from overview' : 'Deactivated from overview'),
+    mutationFn: ({ active, reason }: { active: boolean; reason?: string }) =>
+      setEmergencyStop(
+        active,
+        reason || (active ? 'Emergency stop triggered from overview' : 'Deactivated from overview')
+      ),
     onSuccess: () => {
+      setShowEmergencyModal(false);
+      setEmergencyReason('');
       queryClient.invalidateQueries({ queryKey: ['settings', 'emergency-stop'] });
       queryClient.invalidateQueries({ queryKey: ['runs'] });
     },
@@ -52,18 +68,16 @@ export function OverviewPage(): React.ReactElement {
   const mostRecentRun = runs[0] ?? null;
 
   const isEmergencyActive = emergencyStopQuery.data?.active ?? false;
-  const workerStatus = healthQuery.data?.status === 'ok' || healthQuery.data?.status === 'healthy';
+  const apiHealthy = healthQuery.data?.status === 'ok' || healthQuery.data?.status === 'healthy';
+  const workersList = workersQuery.data ?? [];
+  const onlineWorkers = workersList.filter((w) => isWorkerOnline(w));
+  const busyWorkers = onlineWorkers.filter((w) => w.status === 'busy' || Boolean(w.currentRunId));
+  const hasOnlineWorker = onlineWorkers.length > 0;
+  const fleetHealthy = apiHealthy && hasOnlineWorker;
 
   const handleToggleEmergency = () => {
-    if (!isEmergencyActive) {
-      if (window.confirm('⚠️ WARNING: Activating emergency stop will immediately terminate all active tests system-wide and prevent new tests. Are you sure?')) {
-        emergencyStopMutation.mutate(true);
-      }
-    } else {
-      if (window.confirm('Deactivate emergency stop and resume normal testing operations?')) {
-        emergencyStopMutation.mutate(false);
-      }
-    }
+    setEmergencyReason('');
+    setShowEmergencyModal(true);
   };
 
   const isLoading = targetsQuery.isLoading || runsQuery.isLoading;
@@ -116,7 +130,7 @@ export function OverviewPage(): React.ReactElement {
                 type="button"
                 className="btn btn-sm btn-outline"
                 style={{ background: '#ffffff', color: 'var(--danger)', borderColor: 'var(--danger)' }}
-                onClick={() => emergencyStopMutation.mutate(false)}
+                onClick={() => emergencyStopMutation.mutate({ active: false })}
                 disabled={emergencyStopMutation.isPending}
               >
                 Deactivate Stop
@@ -124,6 +138,22 @@ export function OverviewPage(): React.ReactElement {
             }
           >
             All load testing execution is halted system-wide. Reason: &quot;{emergencyStopQuery.data?.reason || 'Activated by operator'}&quot;.
+          </Alert>
+        )}
+
+        {/* Zero Online Workers Warning Banner */}
+        {!workersQuery.isLoading && !hasOnlineWorker && (
+          <Alert
+            variant="warning"
+            title="No Online Workers Detected"
+            action={
+              <Link to="/settings" className="btn btn-sm btn-outline">
+                View Fleet Status
+              </Link>
+            }
+          >
+            Zero load-testing workers are currently heartbeating. Any newly launched tests will remain{' '}
+            <code>queued</code> until a worker container comes online.
           </Alert>
         )}
 
@@ -161,7 +191,7 @@ export function OverviewPage(): React.ReactElement {
           />
 
           <MetricCard
-            label="Worker & Egress Health"
+            label="Worker Fleet Health"
             value={
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
                 <span
@@ -169,15 +199,25 @@ export function OverviewPage(): React.ReactElement {
                     width: 10,
                     height: 10,
                     borderRadius: '50%',
-                    backgroundColor: workerStatus ? '#16a34a' : '#d97706',
+                    backgroundColor: fleetHealthy ? '#16a34a' : hasOnlineWorker ? '#d97706' : '#dc2626',
                     display: 'inline-block',
                   }}
                 />
-                {workerStatus ? 'ONLINE' : 'DEGRADED'}
+                {workersQuery.isLoading
+                  ? 'CHECKING...'
+                  : fleetHealthy
+                  ? 'ONLINE'
+                  : hasOnlineWorker
+                  ? 'DEGRADED'
+                  : 'OFFLINE'}
               </span>
             }
-            variant={workerStatus ? 'success' : 'warning'}
-            sub="Egress proxy & worker heartbeat"
+            variant={fleetHealthy ? 'success' : 'warning'}
+            sub={
+              workersQuery.isLoading
+                ? 'Querying worker fleet...'
+                : `${onlineWorkers.length} online (${busyWorkers.length} busy) • ${workersList.length} registered`
+            }
           />
         </div>
 
@@ -406,6 +446,67 @@ export function OverviewPage(): React.ReactElement {
           </>
         )}
       </div>
+      <Modal
+        isOpen={showEmergencyModal}
+        onClose={() => setShowEmergencyModal(false)}
+        title={isEmergencyActive ? 'Deactivate Emergency Stop' : 'Confirm Emergency Stop Activation'}
+      >
+        <div style={{ marginBottom: '1rem' }}>
+          {isEmergencyActive ? (
+            <p style={{ margin: 0, color: 'var(--gray-700)' }}>
+              Deactivate the global emergency stop and resume normal load testing operations?
+            </p>
+          ) : (
+            <p style={{ margin: 0, color: 'var(--danger-text)' }}>
+              ⚠️ WARNING: Activating emergency stop will immediately terminate all active tests system-wide and prevent
+              new tests from starting.
+            </p>
+          )}
+        </div>
+        {!isEmergencyActive && (
+          <div style={{ marginBottom: '1.25rem' }}>
+            <label htmlFor="overview-emergency-reason" className="form-label">
+              Reason (optional)
+            </label>
+            <input
+              id="overview-emergency-reason"
+              type="text"
+              className="form-input"
+              value={emergencyReason}
+              onChange={(e) => setEmergencyReason(e.target.value)}
+              placeholder="e.g. Target latency spike observed"
+            />
+          </div>
+        )}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setShowEmergencyModal(false)}
+            disabled={emergencyStopMutation.isPending}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={`btn ${isEmergencyActive ? 'btn-success' : 'btn-danger'}`}
+            onClick={() => {
+              const reason = emergencyReason.trim();
+              emergencyStopMutation.mutate({
+                active: !isEmergencyActive,
+                ...(reason ? { reason } : {}),
+              });
+            }}
+            disabled={emergencyStopMutation.isPending}
+          >
+            {emergencyStopMutation.isPending
+              ? 'Updating...'
+              : isEmergencyActive
+              ? 'Deactivate Emergency Stop'
+              : 'Activate Emergency Stop'}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -1,16 +1,18 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { listTargets } from '../api/targets.js';
-import { listProfiles } from '../api/profiles.js';
+import { listProfiles, createProfile, updateProfile, deleteProfile } from '../api/profiles.js';
 import { previewRun, createRun, type RunPreviewResponse } from '../api/runs.js';
 import { Card, CardHeader, CardTitle, CardBody } from '../components/Card.js';
 import { Alert } from '../components/Alert.js';
 import { Spinner } from '../components/Spinner.js';
 import { EnvironmentBadge, StatusBadge } from '../components/Badge.js';
+import { Modal } from '../components/Modal.js';
 
 export function NewTestPage(): React.ReactElement {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   // Support pre-selecting target via query param ?targetId=...
   const search = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const initialTargetId = search?.get('targetId') ?? '';
@@ -26,6 +28,12 @@ export function NewTestPage(): React.ReactElement {
 
   const [preview, setPreview] = useState<RunPreviewResponse | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const [profileModalMode, setProfileModalMode] = useState<'create' | 'edit' | null>(null);
+  const [profileName, setProfileName] = useState('');
+  const [profileDescription, setProfileDescription] = useState('');
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [showDeleteProfileModal, setShowDeleteProfileModal] = useState(false);
 
   const targetsQuery = useQuery({
     queryKey: ['targets'],
@@ -73,7 +81,71 @@ export function NewTestPage(): React.ReactElement {
   }, [selectedProfileId, profiles]);
 
   const selectedTarget = targets.find((t) => t.id === selectedTargetId);
+  const selectedProfile = profiles.find((p) => p.id === selectedProfileId);
   const isProduction = selectedTarget?.environment === 'production' || selectedTarget?.environment === 'staging';
+
+  const createProfileMutation = useMutation({
+    mutationFn: () => {
+      const desc = profileDescription.trim();
+      return createProfile({
+        name: profileName.trim(),
+        ...(desc ? { description: desc } : {}),
+        profileType: 'custom',
+        configuration: {
+          ratePerSecond,
+          durationSeconds,
+          maxVUs,
+          expectedStatus,
+        },
+      });
+    },
+    onSuccess: (created) => {
+      setProfileModalMode(null);
+      setProfileError(null);
+      queryClient.invalidateQueries({ queryKey: ['profiles'] });
+      setSelectedProfileId(created.id);
+    },
+    onError: (err: Error) => {
+      setProfileError(err.message || 'Failed to save custom profile');
+    },
+  });
+
+  const updateProfileMutation = useMutation({
+    mutationFn: () =>
+      updateProfile(selectedProfileId, {
+        name: profileName.trim(),
+        description: profileDescription.trim() || null,
+        configuration: {
+          ...(selectedProfile?.configuration ?? {}),
+          ratePerSecond,
+          durationSeconds,
+          maxVUs,
+          expectedStatus,
+        },
+      }),
+    onSuccess: () => {
+      setProfileModalMode(null);
+      setProfileError(null);
+      queryClient.invalidateQueries({ queryKey: ['profiles'] });
+    },
+    onError: (err: Error) => {
+      setProfileError(err.message || 'Failed to update custom profile');
+    },
+  });
+
+  const deleteProfileMutation = useMutation({
+    mutationFn: () => deleteProfile(selectedProfileId),
+    onSuccess: () => {
+      setShowDeleteProfileModal(false);
+      setProfileError(null);
+      const fallback = profiles.find((p) => p.id !== selectedProfileId);
+      setSelectedProfileId(fallback?.id ?? '');
+      queryClient.invalidateQueries({ queryKey: ['profiles'] });
+    },
+    onError: (err: Error) => {
+      setProfileError(err.message || 'Failed to delete custom profile');
+    },
+  });
 
   const previewMutation = useMutation({
     mutationFn: () =>
@@ -211,9 +283,60 @@ export function NewTestPage(): React.ReactElement {
           </CardHeader>
           <CardBody>
             <div style={{ marginBottom: '1rem' }}>
-              <label htmlFor="profile-select" className="form-label">
-                Test Profile
-              </label>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: '0.35rem',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem',
+                }}
+              >
+                <label htmlFor="profile-select" className="form-label" style={{ marginBottom: 0 }}>
+                  Test Profile
+                </label>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    onClick={() => {
+                      setProfileError(null);
+                      setProfileName('');
+                      setProfileDescription('');
+                      setProfileModalMode('create');
+                    }}
+                  >
+                    + Save as Profile
+                  </button>
+                  {selectedProfile && !selectedProfile.isBuiltin && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        onClick={() => {
+                          setProfileError(null);
+                          setProfileName(selectedProfile.name);
+                          setProfileDescription(selectedProfile.description ?? '');
+                          setProfileModalMode('edit');
+                        }}
+                      >
+                        Edit Profile
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => {
+                          setProfileError(null);
+                          setShowDeleteProfileModal(true);
+                        }}
+                      >
+                        Delete Profile
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
               <select
                 id="profile-select"
                 className="form-input"
@@ -225,7 +348,9 @@ export function NewTestPage(): React.ReactElement {
               >
                 {profiles.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} — {p.description}
+                    {p.name}
+                    {p.isBuiltin ? ' (Built-in)' : ' (Custom)'}
+                    {p.description ? ` — ${p.description}` : ''}
                   </option>
                 ))}
               </select>
@@ -451,6 +576,123 @@ export function NewTestPage(): React.ReactElement {
           </CardBody>
         </Card>
       )}
+      {/* Create / Edit Custom Profile Modal */}
+      <Modal
+        isOpen={profileModalMode !== null}
+        onClose={() => setProfileModalMode(null)}
+        title={profileModalMode === 'edit' ? 'Edit Custom Profile' : 'Save Current Settings as Custom Profile'}
+      >
+        {profileError && (
+          <Alert variant="danger" title="Profile Error">
+            {profileError}
+          </Alert>
+        )}
+        <div className="form-group">
+          <label htmlFor="custom-profile-name" className="form-label">
+            Profile Name
+          </label>
+          <input
+            id="custom-profile-name"
+            type="text"
+            className="form-input"
+            value={profileName}
+            onChange={(e) => setProfileName(e.target.value)}
+            placeholder="e.g. Checkout API Smoke"
+            required
+          />
+        </div>
+        <div className="form-group">
+          <label htmlFor="custom-profile-desc" className="form-label">
+            Description (optional)
+          </label>
+          <input
+            id="custom-profile-desc"
+            type="text"
+            className="form-input"
+            value={profileDescription}
+            onChange={(e) => setProfileDescription(e.target.value)}
+            placeholder="e.g. 3 req/s for 45s with 2 VUs"
+          />
+        </div>
+        <div
+          style={{
+            padding: '0.75rem',
+            background: 'var(--gray-50)',
+            borderRadius: 'var(--radius)',
+            fontSize: '0.85rem',
+            marginBottom: '1.25rem',
+            color: 'var(--gray-700)',
+          }}
+        >
+          Configuration to save: <code>{ratePerSecond} req/s</code> • <code>{durationSeconds}s</code> •{' '}
+          <code>{maxVUs} VUs</code> • <code>HTTP {expectedStatus}</code>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setProfileModalMode(null)}
+            disabled={createProfileMutation.isPending || updateProfileMutation.isPending}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={
+              !profileName.trim() || createProfileMutation.isPending || updateProfileMutation.isPending
+            }
+            onClick={() => {
+              if (profileModalMode === 'edit') {
+                updateProfileMutation.mutate();
+              } else {
+                createProfileMutation.mutate();
+              }
+            }}
+          >
+            {createProfileMutation.isPending || updateProfileMutation.isPending
+              ? 'Saving...'
+              : profileModalMode === 'edit'
+              ? 'Update Profile'
+              : 'Save Profile'}
+          </button>
+        </div>
+      </Modal>
+
+      {/* Delete Custom Profile Modal */}
+      <Modal
+        isOpen={showDeleteProfileModal}
+        onClose={() => setShowDeleteProfileModal(false)}
+        title="Delete Custom Profile"
+      >
+        {profileError && (
+          <Alert variant="danger" title="Delete Failed">
+            {profileError}
+          </Alert>
+        )}
+        <p style={{ margin: '0 0 1.25rem 0', color: 'var(--gray-700)' }}>
+          Are you sure you want to delete custom profile <strong>{selectedProfile?.name}</strong>? Profiles referenced by
+          existing test runs cannot be deleted.
+        </p>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setShowDeleteProfileModal(false)}
+            disabled={deleteProfileMutation.isPending}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={() => deleteProfileMutation.mutate()}
+            disabled={deleteProfileMutation.isPending}
+          >
+            {deleteProfileMutation.isPending ? 'Deleting...' : 'Delete Profile'}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

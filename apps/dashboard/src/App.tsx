@@ -19,6 +19,7 @@ import { RunLivePage } from './pages/RunLivePage.js';
 import { RunReportPage } from './pages/RunReportPage.js';
 import { RunComparePage } from './pages/RunComparePage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
+import { AuditLogPage } from './pages/AuditLogPage.js';
 import { useAuth } from './hooks/useAuth.js';
 import { Spinner } from './components/Spinner.js';
 
@@ -147,6 +148,12 @@ const settingsRoute = createRoute({
   component: SettingsPage,
 });
 
+const auditRoute = createRoute({
+  getParentRoute: () => authShellRoute,
+  path: '/audit',
+  component: AuditLogPage,
+});
+
 const routeTree = rootRoute.addChildren([
   loginRoute,
   authShellRoute.addChildren([
@@ -160,6 +167,7 @@ const routeTree = rootRoute.addChildren([
     runReportRoute,
     runCompareRoute,
     settingsRoute,
+    auditRoute,
   ]),
 ]);
 

@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import crypto from 'node:crypto';
 import argon2 from 'argon2';
 import { eq } from 'drizzle-orm';
-import { users } from '../db/schema.js';
+import { auditEvents, users } from '../db/schema.js';
 import { createSessionToken, requireAuth, type SessionPayload } from '../middleware/auth.js';
 
 interface SetupBody {
@@ -14,6 +14,21 @@ interface SetupBody {
 interface LoginBody {
   email: string;
   password: string;
+}
+
+interface ChangePasswordBody {
+  currentPassword: string;
+  newPassword: string;
+}
+
+function validatePasswordPolicy(password: string): string | null {
+  if (password.length < 12) {
+    return 'Password must be at least 12 characters long';
+  }
+  if (password.trim().length === 0 || new Set(password).size < 3) {
+    return 'Password is too weak; use a mix of at least 3 distinct characters';
+  }
+  return null;
 }
 
 async function handleSetup(request: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -77,22 +92,12 @@ async function handleSetup(request: FastifyRequest, reply: FastifyReply): Promis
     return;
   }
 
-  if (password.length < 12) {
+  const passwordPolicyError = validatePasswordPolicy(password);
+  if (passwordPolicyError) {
     reply.status(400).send({
       error: {
         code: 'VALIDATION_ERROR',
-        message: 'Password must be at least 12 characters long',
-        requestId: request.id,
-      },
-    });
-    return;
-  }
-
-  if (password.trim().length === 0 || new Set(password).size < 3) {
-    reply.status(400).send({
-      error: {
-        code: 'VALIDATION_ERROR',
-        message: 'Password is too weak; use a mix of at least 3 distinct characters',
+        message: passwordPolicyError,
         requestId: request.id,
       },
     });
@@ -241,6 +246,110 @@ async function handleMe(request: FastifyRequest, reply: FastifyReply): Promise<v
   });
 }
 
+async function handleChangePassword(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  if (!request.user) {
+    reply.status(401).send({
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+        requestId: request.id,
+      },
+    });
+    return;
+  }
+
+  const body = (request.body as ChangePasswordBody | undefined) ?? ({} as ChangePasswordBody);
+  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+  if (!currentPassword || !newPassword) {
+    reply.status(400).send({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Current password and new password are required',
+        requestId: request.id,
+      },
+    });
+    return;
+  }
+
+  const passwordPolicyError = validatePasswordPolicy(newPassword);
+  if (passwordPolicyError) {
+    reply.status(400).send({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: passwordPolicyError,
+        requestId: request.id,
+      },
+    });
+    return;
+  }
+
+  if (currentPassword === newPassword) {
+    reply.status(400).send({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'New password must be different from current password',
+        requestId: request.id,
+      },
+    });
+    return;
+  }
+
+  const db = request.server.db;
+  const [user] = await db.select().from(users).where(eq(users.id, request.user.id)).limit(1);
+
+  if (!user || user.disabledAt) {
+    reply.status(401).send({
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'User account is unavailable',
+        requestId: request.id,
+      },
+    });
+    return;
+  }
+
+  const isCurrentValid = await argon2.verify(user.passwordHash, currentPassword);
+  if (!isCurrentValid) {
+    request.log.warn({ userId: user.id }, 'change_password_invalid_current');
+    reply.status(401).send({
+      error: {
+        code: 'INVALID_PASSWORD',
+        message: 'Current password is incorrect',
+        requestId: request.id,
+      },
+    });
+    return;
+  }
+
+  const newPasswordHash = await argon2.hash(newPassword, {
+    type: argon2.argon2id,
+    memoryCost: 65536,
+    timeCost: 3,
+    parallelism: 4,
+  });
+
+  await db
+    .update(users)
+    .set({
+      passwordHash: newPasswordHash,
+      updatedAt: new Date(),
+    })
+    .where(eq(users.id, user.id));
+
+  await db.insert(auditEvents).values({
+    actorId: user.id,
+    action: 'auth.password_changed',
+    targetType: 'user',
+    targetRefId: user.id,
+    metadata: { email: user.email },
+  });
+
+  request.log.info({ userId: user.id }, 'password_changed');
+  reply.status(200).send({ message: 'Password updated successfully' });
+}
+
 export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   // POST /api/v1/auth/setup
   fastify.post(
@@ -376,6 +485,34 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       },
     },
     handleMe
+  );
+
+  // POST /api/v1/auth/change-password
+  fastify.post(
+    '/change-password',
+    {
+      preHandler: [requireAuth],
+      schema: {
+        body: {
+          type: 'object',
+          required: ['currentPassword', 'newPassword'],
+          properties: {
+            currentPassword: { type: 'string' },
+            newPassword: { type: 'string' },
+          },
+        },
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              message: { type: 'string' },
+            },
+            required: ['message'],
+          },
+        },
+      },
+    },
+    handleChangePassword
   );
 }
 

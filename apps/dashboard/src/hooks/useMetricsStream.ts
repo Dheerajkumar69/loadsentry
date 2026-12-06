@@ -13,16 +13,22 @@ export interface LiveMetricsSummary {
   errorRatePct: number | null;
 }
 
+export type SseConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error';
+
 export function useMetricsStream(runId: string | undefined, isLive: boolean) {
   const [buckets, setBuckets] = useState<MetricBucket[]>([]);
-  const [connectionStatus, setConnectionStatus] = useState<'idle' | 'connecting' | 'connected' | 'disconnected' | 'error'>('idle');
+  const [connectionStatus, setConnectionStatus] = useState<SseConnectionStatus>('idle');
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [nextRetryInMs, setNextRetryInMs] = useState<number | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!runId) return;
 
-    // First load initial historical metrics for this run
     let isCancelled = false;
+    let attempt = 0;
+
     getRunMetrics(runId)
       .then((initialBuckets) => {
         if (!isCancelled && initialBuckets && initialBuckets.length > 0) {
@@ -33,66 +39,78 @@ export function useMetricsStream(runId: string | undefined, isLive: boolean) {
         console.warn('Initial metrics fetch error:', err);
       });
 
-    // If test is not live (e.g. already finished), do not open SSE
     if (!isLive) {
       setConnectionStatus('idle');
+      setReconnectAttempt(0);
+      setNextRetryInMs(null);
       return;
     }
 
-    setConnectionStatus('connecting');
-
     const sseUrl = `${BASE_URL}/api/v1/runs/${runId}/metrics`;
-    let eventSource: EventSource;
 
-    try {
-      eventSource = new EventSource(sseUrl, { withCredentials: true });
-      eventSourceRef.current = eventSource;
-
-      eventSource.onopen = () => {
-        if (!isCancelled) {
-          setConnectionStatus('connected');
+    const handleMetricData = (dataStr: string) => {
+      try {
+        const parsed = JSON.parse(dataStr);
+        const newBucket: MetricBucket = parsed.bucket || parsed;
+        if (newBucket && newBucket.bucketTimestamp) {
+          setBuckets((prev) => {
+            const exists = prev.some((b) => b.bucketTimestamp === newBucket.bucketTimestamp);
+            if (exists) {
+              return prev.map((b) => (b.bucketTimestamp === newBucket.bucketTimestamp ? newBucket : b));
+            }
+            const next = [...prev, newBucket];
+            return next.slice(-120);
+          });
         }
-      };
+      } catch (e) {
+        console.warn('Failed to parse SSE metric payload', e);
+      }
+    };
 
-      const handleMetricData = (dataStr: string) => {
-        try {
-          const parsed = JSON.parse(dataStr);
-          const newBucket: MetricBucket = parsed.bucket || parsed;
-          if (newBucket && newBucket.bucketTimestamp) {
-            setBuckets((prev) => {
-              // Avoid duplicate timestamps
-              const exists = prev.some((b) => b.bucketTimestamp === newBucket.bucketTimestamp);
-              if (exists) {
-                return prev.map((b) => (b.bucketTimestamp === newBucket.bucketTimestamp ? newBucket : b));
-              }
-              const next = [...prev, newBucket];
-              // Keep last 120 buckets
-              return next.slice(-120);
-            });
+    const connect = () => {
+      if (isCancelled) return;
+      setConnectionStatus(attempt > 0 ? 'reconnecting' : 'connecting');
+
+      try {
+        const eventSource = new EventSource(sseUrl, { withCredentials: true });
+        eventSourceRef.current = eventSource;
+
+        eventSource.onopen = () => {
+          if (!isCancelled) {
+            attempt = 0;
+            setReconnectAttempt(0);
+            setNextRetryInMs(null);
+            setConnectionStatus('connected');
           }
-        } catch (e) {
-          console.warn('Failed to parse SSE metric payload', e);
-        }
-      };
+        };
 
-      eventSource.onmessage = (event) => {
-        handleMetricData(event.data);
-      };
+        eventSource.onmessage = (event) => {
+          handleMetricData(event.data);
+        };
 
-      eventSource.addEventListener('metric', (event: MessageEvent) => {
-        handleMetricData(event.data);
-      });
+        eventSource.addEventListener('metric', (event: MessageEvent) => {
+          handleMetricData(event.data);
+        });
 
-      eventSource.onerror = () => {
-        if (!isCancelled) {
-          setConnectionStatus('error');
-        }
-      };
-    } catch {
-      setConnectionStatus('error');
-    }
+        eventSource.onerror = () => {
+          if (isCancelled) return;
+          eventSource.close();
+          eventSourceRef.current = null;
+          attempt += 1;
+          const backoffMs = Math.min(15_000, 1_000 * Math.pow(2, attempt - 1));
+          setReconnectAttempt(attempt);
+          setNextRetryInMs(backoffMs);
+          setConnectionStatus('reconnecting');
+          reconnectTimerRef.current = setTimeout(connect, backoffMs);
+        };
+      } catch {
+        setConnectionStatus('error');
+      }
+    };
 
-    // Fallback polling interval every 2.5 seconds if SSE has issues or alongside SSE
+    connect();
+
+    // Fallback polling interval every 2.5 seconds alongside SSE
     const pollInterval = setInterval(() => {
       if (isCancelled) return;
       getRunMetrics(runId)
@@ -114,6 +132,10 @@ export function useMetricsStream(runId: string | undefined, isLive: boolean) {
     return () => {
       isCancelled = true;
       clearInterval(pollInterval);
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
         eventSourceRef.current = null;
@@ -149,5 +171,7 @@ export function useMetricsStream(runId: string | undefined, isLive: boolean) {
     buckets,
     summary,
     connectionStatus,
+    reconnectAttempt,
+    nextRetryInMs,
   };
 }

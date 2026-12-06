@@ -76,6 +76,17 @@ describe('Auth Routes Integration Tests', () => {
         };
       }),
     })),
+    update: jest.fn().mockImplementation(() => ({
+      set: jest.fn().mockImplementation((patch: any) => ({
+        where: jest.fn().mockImplementation(() => {
+          if (mockUsers[0] && patch.passwordHash) {
+            mockUsers[0].passwordHash = patch.passwordHash;
+            mockUsers[0].updatedAt = patch.updatedAt ?? new Date();
+          }
+          return Promise.resolve([]);
+        }),
+      })),
+    })),
   };
 
   beforeEach(async () => {
@@ -516,6 +527,108 @@ describe('Auth Routes Integration Tests', () => {
       });
       expect(httpsRes.statusCode).toBe(200);
       expect(httpsRes.headers['set-cookie'] as string).toContain('Secure');
+    });
+  });
+
+  describe('POST /api/v1/auth/change-password', () => {
+    it('rejects unauthenticated requests with 401', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/change-password',
+        payload: {
+          currentPassword: 'OldPassword123!',
+          newPassword: 'NewPassword1234!',
+        },
+      });
+      expect(res.statusCode).toBe(401);
+    });
+
+    it('rejects incorrect current password and short new password', async () => {
+      const oldHash = await argon2.hash('OldPassword123!', { type: argon2.argon2id });
+      const user = {
+        id: 'user-pw-1',
+        email: 'admin@loadsentry.local',
+        passwordHash: oldHash,
+        role: 'admin',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        disabledAt: null,
+      };
+      mockUsers.push(user);
+
+      const token = createSessionToken(
+        {
+          userId: user.id,
+          email: user.email,
+          role: user.role,
+          iat: Date.now(),
+          exp: Date.now() + 60_000,
+        },
+        mockConfig.SESSION_SECRET
+      );
+
+      // Short new password
+      const shortRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/change-password',
+        cookies: { session: token },
+        payload: {
+          currentPassword: 'OldPassword123!',
+          newPassword: 'short',
+        },
+      });
+      expect(shortRes.statusCode).toBe(400);
+
+      // Wrong current password
+      const wrongRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/change-password',
+        cookies: { session: token },
+        payload: {
+          currentPassword: 'WrongPassword123!',
+          newPassword: 'BrandNewPassword123!',
+        },
+      });
+      expect(wrongRes.statusCode).toBe(401);
+    });
+
+    it('updates password hash when current password is valid', async () => {
+      const oldHash = await argon2.hash('OldPassword123!', { type: argon2.argon2id });
+      const user = {
+        id: 'user-pw-2',
+        email: 'admin@loadsentry.local',
+        passwordHash: oldHash,
+        role: 'admin',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        disabledAt: null,
+      };
+      mockUsers.push(user);
+
+      const token = createSessionToken(
+        {
+          userId: user.id,
+          email: user.email,
+          role: user.role,
+          iat: Date.now(),
+          exp: Date.now() + 60_000,
+        },
+        mockConfig.SESSION_SECRET
+      );
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/change-password',
+        cookies: { session: token },
+        payload: {
+          currentPassword: 'OldPassword123!',
+          newPassword: 'BrandNewPassword123!',
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.payload).message).toContain('Password updated');
+      const verified = await argon2.verify(mockUsers[0]!.passwordHash, 'BrandNewPassword123!');
+      expect(verified).toBe(true);
     });
   });
 });

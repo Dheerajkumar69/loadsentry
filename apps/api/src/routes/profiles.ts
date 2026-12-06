@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { eq, or } from 'drizzle-orm';
+import { eq, ne, and, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import * as schema from '../db/schema.js';
 import { builtinProfiles } from '../db/seed.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -25,7 +26,30 @@ const ALLOWED_PROFILE_TYPES = [
   'stress',
   'soak',
   'custom',
-];
+] as const;
+
+const ProfilePayloadSchema = z.object({
+  name: z.string().trim().min(1, 'Profile name is required').max(255),
+  description: z.string().trim().max(2000).optional(),
+  profileType: z.enum(ALLOWED_PROFILE_TYPES),
+  configuration: z.record(z.unknown()),
+});
+
+const UpdateProfilePayloadSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Profile name cannot be empty').max(255).optional(),
+    description: z.string().trim().max(2000).nullable().optional(),
+    profileType: z.enum(ALLOWED_PROFILE_TYPES).optional(),
+    configuration: z.record(z.unknown()).optional(),
+  })
+  .refine(
+    (data) =>
+      data.name !== undefined ||
+      data.description !== undefined ||
+      data.profileType !== undefined ||
+      data.configuration !== undefined,
+    { message: 'At least one field must be provided for update' }
+  );
 
 function parseDurationSeconds(val: unknown): number {
   if (typeof val === 'number') return val;
@@ -144,29 +168,31 @@ export async function profileRoutes(fastify: FastifyInstance): Promise<void> {
       },
     },
     async (request: FastifyRequest<{ Body: CreateProfileBody }>, reply: FastifyReply) => {
-      const { name, description, profileType, configuration } = request.body;
-
-      if (!ALLOWED_PROFILE_TYPES.includes(profileType)) {
+      const parsed = ProfilePayloadSchema.safeParse(request.body);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0]?.message ?? 'Invalid profile payload';
         return reply.status(400).send({
           error: {
-            code: 'INVALID_PROFILE_TYPE',
-            message: `Permitted profile types: ${ALLOWED_PROFILE_TYPES.join(', ')}`,
+            code: 'VALIDATION_ERROR',
+            message: firstIssue,
             requestId: request.id,
           },
         });
       }
 
+      const { name, description, profileType, configuration } = parsed.data;
+
       const [existing] = await fastify.db
         .select({ id: schema.testProfiles.id })
         .from(schema.testProfiles)
-        .where(eq(schema.testProfiles.name, name.trim()))
+        .where(eq(schema.testProfiles.name, name))
         .limit(1);
 
       if (existing) {
         return reply.status(409).send({
           error: {
             code: 'PROFILE_EXISTS',
-            message: `A profile named '${name.trim()}' already exists`,
+            message: `A profile named '${name}' already exists`,
             requestId: request.id,
           },
         });
@@ -175,16 +201,241 @@ export async function profileRoutes(fastify: FastifyInstance): Promise<void> {
       const [profile] = await fastify.db
         .insert(schema.testProfiles)
         .values({
-          name: name.trim(),
+          name,
           profileType,
-          description: description?.trim() || null,
+          description: description || null,
           configuration,
           version: 1,
           isBuiltin: false,
         })
         .returning();
 
+      if (profile) {
+        await fastify.db.insert(schema.auditEvents).values({
+          actorId: request.user?.id ?? null,
+          action: 'profile.created',
+          targetType: 'profile',
+          targetRefId: profile.id,
+          metadata: { name: profile.name, profileType: profile.profileType },
+        });
+      }
+
       return reply.status(201).send({ profile });
+    }
+  );
+
+  /**
+   * PATCH /api/v1/profiles/:profileId
+   * Updates a custom (non-builtin) test profile.
+   */
+  fastify.patch(
+    '/:profileId',
+    {
+      schema: {
+        params: {
+          type: 'object',
+          required: ['profileId'],
+          properties: {
+            profileId: { type: 'string' },
+          },
+        },
+        body: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 255 },
+            description: { type: ['string', 'null'], maxLength: 2000 },
+            profileType: { type: 'string' },
+            configuration: { type: 'object' },
+          },
+        },
+      },
+    },
+    async (
+      request: FastifyRequest<{
+        Params: { profileId: string };
+        Body: Record<string, unknown>;
+      }>,
+      reply: FastifyReply
+    ) => {
+      const { profileId } = request.params;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(profileId);
+      if (!isUuid) {
+        return reply.status(400).send({
+          error: {
+            code: 'INVALID_ID',
+            message: 'profileId must be a valid UUID',
+            requestId: request.id,
+          },
+        });
+      }
+
+      const parsed = UpdateProfilePayloadSchema.safeParse(request.body);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0]?.message ?? 'Invalid profile update payload';
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: firstIssue,
+            requestId: request.id,
+          },
+        });
+      }
+
+      const [existing] = await fastify.db
+        .select()
+        .from(schema.testProfiles)
+        .where(eq(schema.testProfiles.id, profileId))
+        .limit(1);
+
+      if (!existing) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: `Test profile '${profileId}' not found`,
+            requestId: request.id,
+          },
+        });
+      }
+
+      if (existing.isBuiltin) {
+        return reply.status(403).send({
+          error: {
+            code: 'BUILTIN_PROFILE_PROTECTED',
+            message: 'Built-in profiles cannot be modified',
+            requestId: request.id,
+          },
+        });
+      }
+
+      const updates = parsed.data;
+      if (updates.name && updates.name !== existing.name) {
+        const [conflict] = await fastify.db
+          .select({ id: schema.testProfiles.id })
+          .from(schema.testProfiles)
+          .where(and(eq(schema.testProfiles.name, updates.name), ne(schema.testProfiles.id, profileId)))
+          .limit(1);
+
+        if (conflict) {
+          return reply.status(409).send({
+            error: {
+              code: 'PROFILE_EXISTS',
+              message: `A profile named '${updates.name}' already exists`,
+              requestId: request.id,
+            },
+          });
+        }
+      }
+
+      const [updated] = await fastify.db
+        .update(schema.testProfiles)
+        .set({
+          name: updates.name ?? existing.name,
+          description: updates.description !== undefined ? updates.description : existing.description,
+          profileType: updates.profileType ?? existing.profileType,
+          configuration: updates.configuration ?? existing.configuration,
+          version: existing.version + 1,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.testProfiles.id, profileId))
+        .returning();
+
+      await fastify.db.insert(schema.auditEvents).values({
+        actorId: request.user?.id ?? null,
+        action: 'profile.updated',
+        targetType: 'profile',
+        targetRefId: profileId,
+        metadata: {
+          name: updated?.name ?? existing.name,
+          version: updated?.version ?? existing.version + 1,
+        },
+      });
+
+      return reply.send({ profile: updated });
+    }
+  );
+
+  /**
+   * DELETE /api/v1/profiles/:profileId
+   * Deletes a custom (non-builtin) test profile if not referenced by any test run.
+   */
+  fastify.delete(
+    '/:profileId',
+    {
+      schema: {
+        params: {
+          type: 'object',
+          required: ['profileId'],
+          properties: {
+            profileId: { type: 'string' },
+          },
+        },
+      },
+    },
+    async (request: FastifyRequest<{ Params: { profileId: string } }>, reply: FastifyReply) => {
+      const { profileId } = request.params;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(profileId);
+      if (!isUuid) {
+        return reply.status(400).send({
+          error: {
+            code: 'INVALID_ID',
+            message: 'profileId must be a valid UUID',
+            requestId: request.id,
+          },
+        });
+      }
+
+      const [existing] = await fastify.db
+        .select()
+        .from(schema.testProfiles)
+        .where(eq(schema.testProfiles.id, profileId))
+        .limit(1);
+
+      if (!existing) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: `Test profile '${profileId}' not found`,
+            requestId: request.id,
+          },
+        });
+      }
+
+      if (existing.isBuiltin) {
+        return reply.status(403).send({
+          error: {
+            code: 'BUILTIN_PROFILE_PROTECTED',
+            message: 'Built-in profiles cannot be deleted',
+            requestId: request.id,
+          },
+        });
+      }
+
+      const [usageCount] = await fastify.db
+        .select({ count: sql<string>`count(*)` })
+        .from(schema.testRuns)
+        .where(eq(schema.testRuns.profileId, profileId));
+
+      if (parseInt(usageCount?.count ?? '0', 10) > 0) {
+        return reply.status(409).send({
+          error: {
+            code: 'PROFILE_IN_USE',
+            message: 'Cannot delete a profile that is referenced by existing test runs',
+            requestId: request.id,
+          },
+        });
+      }
+
+      await fastify.db.delete(schema.testProfiles).where(eq(schema.testProfiles.id, profileId));
+
+      await fastify.db.insert(schema.auditEvents).values({
+        actorId: request.user?.id ?? null,
+        action: 'profile.deleted',
+        targetType: 'profile',
+        targetRefId: profileId,
+        metadata: { name: existing.name },
+      });
+
+      return reply.status(200).send({ deleted: true, id: profileId });
     }
   );
 
@@ -336,7 +587,7 @@ export async function profileRoutes(fastify: FastifyInstance): Promise<void> {
       const maxAllowedDuration = fastify.config.MAX_DURATION_SECONDS ?? 60;
       const maxAllowedBudget = fastify.config.MAX_TOTAL_REQUESTS ?? 300;
 
-      if (!ALLOWED_PROFILE_TYPES.includes(profileType)) {
+      if (!(ALLOWED_PROFILE_TYPES as readonly string[]).includes(profileType)) {
         errors.push(
           `Invalid profileType '${profileType}'. Permitted types: ${ALLOWED_PROFILE_TYPES.join(', ')}`
         );
